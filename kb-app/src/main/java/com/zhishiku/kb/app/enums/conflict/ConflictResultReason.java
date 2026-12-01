@@ -1,0 +1,18 @@
+package com.zhishiku.kb.app.enums.conflict;
+
+/** 当前可见比较对可能返回的固定安全原因。 */
+public enum ConflictResultReason {
+    SNAPSHOT_MISSING,
+    SNAPSHOT_TRUNCATED,
+    SNAPSHOT_EMPTY,
+    SNAPSHOT_INVALID,
+    INPUT_TOO_LARGE,
+    BUDGET_UNAVAILABLE,
+    MODEL_UNAVAILABLE,
+    OUTPUT_INVALID,
+    OUTPUT_TRUNCATED,
+    SOURCE_CHANGED_DURING_EXECUTION,
+    TIMEOUT,
+    CANCELLED,
+    DEPENDENCY_UNAVAILABLE
+}

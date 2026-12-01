@@ -59,6 +59,13 @@ public class ChatModelConfiguration {
     }
 
     @Bean
+    @ConditionalOnProperty(prefix = "kb.document-conflict", name = "enabled", havingValue = "true")
+    ConflictAnalysisModel conflictAnalysisModel(OpenAiSseDecoder decoder, ObjectProvider<ChatTokenBudget> policies) {
+        var transport = new OpenAiChatTransport(properties, totalSeconds, OpenAiChatTransport.conflictClient(properties), decoder);
+        return new ConflictAnalysisModel(properties, transport, policies.orderedStream().toList(), reservationTokens);
+    }
+
+    @Bean
     @ConditionalOnMissingBean(ChatModelClient.class)
     ChatModelClient openAiChatModelClient(ChatPromptRenderer renderer, OpenAiChatTransport transport) {
         return new OpenAiChatModelClient(renderer, transport, properties.getSingleMaxOutputTokens());

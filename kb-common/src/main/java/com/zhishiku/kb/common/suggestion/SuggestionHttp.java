@@ -1,16 +1,12 @@
 package com.zhishiku.kb.common.suggestion;
 
 import com.zhishiku.kb.common.conversation.RequestSignature;
+import com.zhishiku.kb.common.api.LimitedResponseBody;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.ByteBuffer;
 import java.time.Clock;
 import java.time.Duration;
-import java.util.List;
-import java.util.concurrent.CompletionStage;
-import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 
 /** 受限的 app/AI 内部传输，任何对外异常均不携带用户材料。 */
@@ -57,7 +53,7 @@ public class SuggestionHttp {
             request.header("satoken", token);
         }
         var pending = http.sendAsync(request.POST(HttpRequest.BodyPublishers.ofByteArray(body)).build(),
-                info -> new LimitedBody(responseLimit));
+                info -> new LimitedResponseBody(responseLimit));
         try {
             var response = pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
             if (response.statusCode() != 200) {
@@ -74,48 +70,4 @@ public class SuggestionHttp {
         }
     }
 
-    private static final class LimitedBody implements HttpResponse.BodySubscriber<byte[]> {
-        private final HttpResponse.BodySubscriber<byte[]> delegate = HttpResponse.BodySubscribers.ofByteArray();
-        private final int limit;
-        private long received;
-        private Flow.Subscription subscription;
-
-        LimitedBody(int limit) {
-            this.limit = limit;
-        }
-
-        @Override
-        public CompletionStage<byte[]> getBody() {
-            return delegate.getBody();
-        }
-
-        @Override
-        public void onSubscribe(Flow.Subscription subscription) {
-            this.subscription = subscription;
-            delegate.onSubscribe(subscription);
-        }
-
-        @Override
-        public void onNext(List<ByteBuffer> buffers) {
-            for (var buffer : buffers) {
-                received += buffer.remaining();
-            }
-            if (received > limit) {
-                subscription.cancel();
-                delegate.onError(new IllegalStateException("内部响应过大"));
-                return;
-            }
-            delegate.onNext(buffers);
-        }
-
-        @Override
-        public void onError(Throwable failure) {
-            delegate.onError(new IllegalStateException("内部响应未确认"));
-        }
-
-        @Override
-        public void onComplete() {
-            delegate.onComplete();
-        }
-    }
 }

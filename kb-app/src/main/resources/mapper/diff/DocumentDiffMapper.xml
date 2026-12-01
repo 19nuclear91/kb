@@ -7,6 +7,8 @@
             <arg column="version_no" javaType="_int"/>
             <arg column="parser_name" javaType="string"/>
             <arg column="parser_version" javaType="string"/>
+            <arg column="task_id" javaType="_long"/>
+            <arg column="execution_generation" javaType="_long"/>
             <arg column="truncated" javaType="_boolean"/>
             <arg column="block_count" javaType="_int"/>
             <arg column="char_count" javaType="_long"/>
@@ -30,6 +32,8 @@
     </resultMap>
     <select id="headers" resultMap="header" timeout="3" useCache="false" flushCache="true">
         SELECT v.id AS version_id, v.version_no, s.parser_name, s.parser_version,
+            COALESCE(s.task_id, t.id, 0) AS task_id,
+            COALESCE(s.execution_generation, t.execution_generation, 0) AS execution_generation,
             COALESCE(s.truncated, FALSE) AS truncated, COALESCE(s.block_count, 0) AS block_count,
             COALESCE(s.char_count, 0) AS char_count,
             COALESCE(s.version_id IS NOT NULL AND s.task_id = t.id

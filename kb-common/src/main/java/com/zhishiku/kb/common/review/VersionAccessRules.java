@@ -16,6 +16,7 @@ public final class VersionAccessRules {
                     || candidateParticipant;
             case MODEL_SOURCE -> version.permitsModelSource();
             case COMMENT_TARGET -> version.permitsCommentTarget();
+            case CONFLICT_SOURCE -> version.permitsCommentTarget();
         };
     }
 }

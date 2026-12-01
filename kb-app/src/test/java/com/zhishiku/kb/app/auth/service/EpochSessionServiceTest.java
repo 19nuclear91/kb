@@ -96,6 +96,18 @@ class EpochSessionServiceTest {
         assertStatus(() -> service.check("existing"), 401);
     }
 
+    @Test
+    void internalExecutionIdentityChecksEpochAndAllAccountGatesWithoutAToken() {
+        assertThat(service.executionIdentityCurrent(7, 3)).isTrue();
+        assertThat(service.executionIdentityCurrent(7, 2)).isFalse();
+        when(users.findAuthenticationIdentity(7)).thenReturn(new AuthenticationIdentity(7, 3, false, true, false));
+        assertThat(service.executionIdentityCurrent(7, 3)).isFalse();
+        when(users.findAuthenticationIdentity(7)).thenReturn(new AuthenticationIdentity(7, 3, true, false, false));
+        assertThat(service.executionIdentityCurrent(7, 3)).isFalse();
+        when(users.findAuthenticationIdentity(7)).thenReturn(new AuthenticationIdentity(7, 3, true, true, true));
+        assertThat(service.executionIdentityCurrent(7, 3)).isFalse();
+    }
+
     private static AuthenticationIdentity identity(long epoch, boolean enabled) {
         return new AuthenticationIdentity(7, epoch, enabled, true, false);
     }

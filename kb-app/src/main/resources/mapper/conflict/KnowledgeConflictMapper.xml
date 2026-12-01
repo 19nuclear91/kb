@@ -1,0 +1,505 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zhishiku.kb.app.mapper.conflict.KnowledgeConflictMapper">
+    <select id="lockRequest" resultType="int" timeout="3" useCache="false" flushCache="true">
+        SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(#{key}, 0))
+    </select>
+
+    <insert id="insertCheck" useGeneratedKeys="true" keyProperty="row.id" keyColumn="id">
+        INSERT INTO kb_conflict_check (
+            owner_user_id, owner_auth_epoch, create_request_hash, payload_hash, status, created_at, started_at,
+            finished_at, content_expires_at, config_fingerprint
+        ) VALUES (
+            #{row.ownerUserId}, #{row.ownerAuthEpoch}, #{row.createRequestHash}, #{row.payloadHash}, #{row.status},
+            #{row.createdAt}, #{row.startedAt}, #{row.finishedAt}, #{row.contentExpiresAt},
+            #{row.configFingerprint}
+        )
+    </insert>
+
+    <select id="findByCreateRequest" resultType="com.zhishiku.kb.app.domain.conflict.ConflictCheckEntity">
+        SELECT id, owner_user_id, owner_auth_epoch, create_request_hash, payload_hash, status, created_at, started_at,
+               finished_at, content_expires_at, config_fingerprint
+        FROM kb_conflict_check
+        WHERE create_request_hash = #{requestHash}
+    </select>
+
+    <select id="lockById" resultType="com.zhishiku.kb.app.domain.conflict.ConflictCheckEntity">
+        SELECT id, owner_user_id, owner_auth_epoch, create_request_hash, payload_hash, status, created_at, started_at,
+               finished_at, content_expires_at, config_fingerprint
+        FROM kb_conflict_check
+        WHERE id = #{checkId} AND owner_user_id = #{ownerUserId}
+        FOR UPDATE
+    </select>
+
+    <!-- 仅内部已签名执行路径使用；pair归属与检查行在同一查询中核验并锁定。 -->
+    <select id="lockForExecution" resultType="com.zhishiku.kb.app.domain.conflict.ConflictCheckEntity"
+            timeout="3" useCache="false" flushCache="true">
+        SELECT c.id, c.owner_user_id, c.owner_auth_epoch, c.create_request_hash, c.payload_hash, c.status,
+               c.created_at, c.started_at, c.finished_at, c.content_expires_at, c.config_fingerprint
+        FROM kb_conflict_check c
+        JOIN kb_conflict_pair p ON p.check_id = c.id
+        WHERE c.id = #{checkId} AND p.id = #{pairId}
+        FOR UPDATE OF c
+    </select>
+
+    <select id="ownerExists" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM kb_conflict_check
+            WHERE id = #{checkId} AND owner_user_id = #{ownerUserId})
+    </select>
+
+    <resultMap id="candidateRow" type="com.zhishiku.kb.app.domain.dto.conflict.ConflictCandidateRow">
+        <constructor>
+            <idArg column="document_id" javaType="_long"/>
+            <arg column="title" javaType="string"/>
+            <arg column="space_name" javaType="string"/>
+            <arg column="version_id" javaType="_long"/>
+            <arg column="version_no" javaType="_int"/>
+            <arg column="applicability_revision" javaType="_long"/>
+            <arg column="applicability_kind" javaType="com.zhishiku.kb.common.enums.conflict.ConflictApplicabilityKind"/>
+            <arg column="effective_from" javaType="java.time.LocalDate"/>
+            <arg column="effective_until" javaType="java.time.LocalDate"/>
+        </constructor>
+    </resultMap>
+
+    <!-- 用当前空间与文档例外授权逐位过滤，再分页；主文档的 view 与 edit 独立。 -->
+    <select id="candidates" resultMap="candidateRow" timeout="3" useCache="false" flushCache="true">
+        SELECT d.id AS document_id, d.title, s.name AS space_name, v.id AS version_id, v.version_no,
+               COALESCE(a.applicability_version, 0) AS applicability_revision,
+               COALESCE(a.until_kind, 'UNDECLARED') AS applicability_kind, a.effective_from, a.effective_until
+        FROM kb_document d
+        JOIN kb_space s ON s.id = d.space_id AND s.archived = FALSE
+        JOIN kb_document_version v ON v.id = d.current_version_id AND v.doc_id = d.id
+        LEFT JOIN kb_document_version_applicability a ON a.version_id = v.id AND a.doc_id = d.id
+        WHERE d.status NOT IN ('deleted', 'archived') AND d.security_level &lt;= #{clearance}
+          AND v.publication_evidence IN ('PUBLISHED', 'OBSERVED_CURRENT')
+          AND <include refid="com.zhishiku.kb.app.authorization.AuthorizationRules.currentViewGrant">
+              <property name="spaceTable" value="kb_space_acl"/>
+              <property name="documentTable" value="kb_document_acl"/>
+          </include>
+        <if test="requireEdit">
+          AND (<include refid="com.zhishiku.kb.app.authorization.AuthorizationRules.spaceGrant">
+                  <property name="spaceTable" value="kb_space_acl"/>
+                  <property name="spaceId" value="d.space_id"/>
+                  <property name="permission" value="'edit'"/>
+              </include>
+              OR <include refid="com.zhishiku.kb.app.authorization.AuthorizationRules.documentGrant">
+                  <property name="documentTable" value="kb_document_acl"/>
+                  <property name="permission" value="'edit'"/>
+              </include>)
+        </if>
+        <if test="keywordPattern != null">AND d.title ILIKE #{keywordPattern} ESCAPE '\'</if>
+        <if test="beforeId != null">AND d.id &lt; #{beforeId}</if>
+        ORDER BY d.id DESC LIMIT #{limit}
+    </select>
+
+    <select id="listByOwner" resultType="com.zhishiku.kb.app.domain.conflict.ConflictCheckEntity">
+        SELECT id, owner_user_id, owner_auth_epoch, create_request_hash, payload_hash, status, created_at, started_at,
+               finished_at, content_expires_at, config_fingerprint
+        FROM kb_conflict_check
+        WHERE owner_user_id = #{ownerUserId}
+        <if test="beforeId != null">
+            AND id &lt; #{beforeId}
+        </if>
+        ORDER BY id DESC
+        LIMIT #{limit}
+    </select>
+
+    <sql id="historyView">
+        d.status &lt;&gt; 'deleted' AND d.security_level &lt;= #{clearance}
+        AND v.publication_evidence IN ('PUBLISHED', 'OBSERVED_CURRENT')
+        AND <include refid="com.zhishiku.kb.app.authorization.AuthorizationRules.currentViewGrant">
+            <property name="spaceTable" value="kb_space_acl"/>
+            <property name="documentTable" value="kb_document_acl"/>
+        </include>
+    </sql>
+
+    <!-- 历史按原固定版本view授权，主文档edit只决定是否可写，不影响只读。 -->
+    <select id="readableSource" resultType="com.zhishiku.kb.app.domain.dto.conflict.ConflictReadableSource"
+            timeout="3" useCache="false" flushCache="true">
+        SELECT d.id AS document_id, d.title, s.name AS space_name, v.id AS version_id, v.version_no,
+               d.current_version_id, COALESCE(a.applicability_version, 0) AS applicability_revision,
+               (d.status &lt;&gt; 'archived' AND (
+               <include refid="com.zhishiku.kb.app.authorization.AuthorizationRules.spaceGrant">
+                   <property name="spaceTable" value="kb_space_acl"/><property name="spaceId" value="d.space_id"/>
+                   <property name="permission" value="'edit'"/>
+               </include> OR <include refid="com.zhishiku.kb.app.authorization.AuthorizationRules.documentGrant">
+                   <property name="documentTable" value="kb_document_acl"/><property name="permission" value="'edit'"/>
+               </include>)) AS editable
+        FROM kb_document d
+        JOIN kb_space s ON s.id = d.space_id AND s.archived = FALSE
+        JOIN kb_document_version v ON v.doc_id = d.id AND v.id = #{versionId}
+        LEFT JOIN kb_document_version_applicability a ON a.doc_id = d.id AND a.version_id = v.id
+        WHERE d.id = #{documentId} AND <include refid="historyView"/>
+    </select>
+
+    <!-- 在当前MAIN可读集合内分页，不先取本人记录再丢弃不可读项。 -->
+    <select id="visibleChecks" resultType="com.zhishiku.kb.app.domain.conflict.ConflictCheckEntity"
+            timeout="3" useCache="false" flushCache="true">
+        SELECT c.id, c.owner_user_id, c.owner_auth_epoch, c.create_request_hash, c.payload_hash, c.status,
+               c.created_at, c.started_at, c.finished_at, c.content_expires_at, c.config_fingerprint
+        FROM kb_conflict_check c
+        JOIN kb_conflict_source original ON original.check_id = c.id AND original.role = 'MAIN'
+        JOIN kb_document d ON d.id = original.document_id
+        JOIN kb_space s ON s.id = d.space_id AND s.archived = FALSE
+        JOIN kb_document_version v ON v.doc_id = d.id AND v.id = original.version_id
+        WHERE c.owner_user_id = #{ownerUserId} AND (c.content_expires_at IS NULL OR c.content_expires_at &gt; clock_timestamp())
+          AND <include refid="historyView"/>
+        <if test="beforeId != null">AND c.id &lt; #{beforeId}</if>
+        ORDER BY c.id DESC LIMIT #{limit}
+    </select>
+
+    <insert id="insertSource" useGeneratedKeys="true" keyProperty="row.id" keyColumn="id">
+        INSERT INTO kb_conflict_source (
+            check_id, role, ordinal, document_id, version_id, parse_task_id, parse_generation,
+            parser_identity, snapshot_state, structure_digest, applicability_revision, applicability_kind,
+            effective_from, effective_until, input_digest, created_at
+        ) VALUES (
+            #{row.checkId}, #{row.role}, #{row.ordinal}, #{row.documentId}, #{row.versionId},
+            #{row.parseTaskId}, #{row.parseGeneration}, #{row.parserIdentity}, #{row.snapshotState}, #{row.structureDigest},
+            #{row.applicabilityRevision}, #{row.applicabilityKind}, #{row.effectiveFrom},
+            #{row.effectiveUntil}, #{row.inputDigest}, #{row.createdAt}
+        )
+    </insert>
+
+    <select id="sources" resultType="com.zhishiku.kb.app.domain.conflict.ConflictSourceEntity">
+        SELECT id, check_id, role, ordinal, document_id, version_id, parse_task_id, parse_generation,
+               parser_identity, snapshot_state, structure_digest, applicability_revision, applicability_kind,
+               effective_from, effective_until, input_digest, created_at
+        FROM kb_conflict_source
+        WHERE check_id = #{checkId}
+        ORDER BY role, ordinal
+    </select>
+
+    <insert id="insertPair" useGeneratedKeys="true" keyProperty="row.id" keyColumn="id">
+        INSERT INTO kb_conflict_pair (
+            check_id, reference_source_id, execution_id, usage_id, generation, status, failure_code,
+            send_intent_at, deadline_at, started_at, finished_at, result_digest
+        ) VALUES (
+            #{row.checkId}, #{row.referenceSourceId}, #{row.executionId}, #{row.usageId}, #{row.generation},
+            #{row.status}, #{row.failureCode}, #{row.sendIntentAt}, #{row.deadlineAt}, #{row.startedAt},
+            #{row.finishedAt}, #{row.resultDigest}
+        )
+    </insert>
+
+    <select id="pairByExecution" resultType="com.zhishiku.kb.app.domain.conflict.ConflictPairEntity">
+        SELECT id, check_id, reference_source_id, execution_id, usage_id, generation, status, failure_code,
+               send_intent_at, deadline_at, started_at, finished_at, result_digest
+        FROM kb_conflict_pair
+        WHERE execution_id = #{executionId}
+    </select>
+
+    <select id="pairs" resultType="com.zhishiku.kb.app.domain.conflict.ConflictPairEntity">
+        SELECT id, check_id, reference_source_id, execution_id, usage_id, generation, status, failure_code,
+               send_intent_at, deadline_at, started_at, finished_at, result_digest
+        FROM kb_conflict_pair
+        WHERE check_id = #{checkId}
+        ORDER BY id
+    </select>
+
+    <select id="activeCheck" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS (SELECT 1 FROM kb_conflict_check WHERE id = #{checkId} AND status IN ('PENDING', 'RUNNING'))
+    </select>
+
+    <!-- 超期扫描只定位原执行；回收前仍须锁检查行重核，不重新发送已有意图。 -->
+    <select id="expiredExecutions" resultType="com.zhishiku.kb.app.domain.conflict.ConflictPairEntity" timeout="3" useCache="false">
+        SELECT id, check_id, execution_id, generation
+        FROM kb_conflict_pair
+        WHERE status IN ('PENDING', 'RUNNING') AND deadline_at &lt;= #{now} AND id &gt; #{afterId}
+        ORDER BY id LIMIT #{limit}
+    </select>
+
+    <update id="recordSendIntent">
+        UPDATE kb_conflict_pair
+        SET send_intent_at = #{sendIntentAt}, status = 'RUNNING', started_at = #{sendIntentAt}, deadline_at = #{deadline}
+        WHERE id = #{pairId} AND generation = #{generation} AND status = 'PENDING'
+          AND send_intent_at IS NULL
+    </update>
+
+    <!-- 请求可能在对端执行后丢失；在发送事务中先记未知与待核对，收到可靠结果才更新。 -->
+    <update id="markUsageIntent">
+        UPDATE kb_conflict_usage SET usage_status = 'UNKNOWN', settlement_status = 'PENDING',
+            reservation_tokens = #{reservation}, settlement_id = #{settlementId}
+        WHERE usage_id = #{usageId} AND usage_status = 'NOT_INVOKED' AND settlement_id IS NULL
+          AND execution_finalized_at IS NULL
+    </update>
+
+    <update id="finishPair">
+        UPDATE kb_conflict_pair
+        SET status = #{state}, failure_code = #{failureCode}, finished_at = #{finishedAt},
+            result_digest = #{resultDigest}
+        WHERE id = #{pairId} AND generation = #{generation} AND status = #{expectedState}
+          AND status IN ('PENDING', 'RUNNING')
+    </update>
+
+    <update id="updateCheckState">
+        UPDATE kb_conflict_check
+        SET status = #{state}, started_at = COALESCE(started_at, #{startedAt}),
+            finished_at = #{finishedAt}, content_expires_at = #{contentExpiresAt}
+        WHERE id = #{checkId} AND status = #{expectedState}
+          AND status IN ('PENDING', 'RUNNING')
+    </update>
+
+    <update id="finishUnavailableCheck">
+        UPDATE kb_conflict_check c
+        SET status = 'INCOMPLETE', finished_at = #{finishedAt}, content_expires_at = #{contentExpiresAt}
+        WHERE c.id = #{checkId} AND c.status = 'PENDING'
+          AND NOT EXISTS (SELECT 1 FROM kb_conflict_pair p
+              WHERE p.check_id = c.id AND p.status IN ('PENDING', 'RUNNING'))
+    </update>
+
+    <insert id="insertFinding" useGeneratedKeys="true" keyProperty="row.id" keyColumn="id">
+        INSERT INTO kb_conflict_finding (
+            pair_id, ordinal, type, subject, main_statement, reference_statement,
+            main_raw_value, reference_raw_value, main_unit, reference_unit, main_comparator,
+            reference_comparator, conditions_json, reason, needs_review_json, created_at
+        ) VALUES (
+            #{row.pairId}, #{row.ordinal}, #{row.type}, #{row.subject}, #{row.mainStatement},
+            #{row.referenceStatement}, #{row.mainRawValue}, #{row.referenceRawValue}, #{row.mainUnit},
+            #{row.referenceUnit}, #{row.mainComparator}, #{row.referenceComparator},
+            CAST(#{row.conditionsJson,jdbcType=VARCHAR} AS jsonb), #{row.reason},
+            CAST(#{row.needsReviewJson,jdbcType=VARCHAR} AS jsonb), #{row.createdAt}
+        )
+    </insert>
+
+    <select id="findings" resultType="com.zhishiku.kb.app.domain.conflict.ConflictFindingEntity">
+        SELECT id, pair_id, ordinal, type, subject, main_statement, reference_statement,
+               main_raw_value, reference_raw_value, main_unit, reference_unit, main_comparator,
+               reference_comparator, conditions_json::text AS conditions_json, reason,
+               needs_review_json::text AS needs_review_json, created_at
+        FROM kb_conflict_finding
+        WHERE pair_id = #{pairId}
+        ORDER BY ordinal
+    </select>
+
+    <insert id="insertEvidence" useGeneratedKeys="true" keyProperty="row.id" keyColumn="id">
+        INSERT INTO kb_conflict_evidence (
+            finding_id, source_id, side, block_index, field, row_index, column_index,
+            start_code_point, end_code_point, quote
+        ) VALUES (
+            #{row.findingId}, #{row.sourceId}, #{row.side}, #{row.blockIndex}, #{row.field},
+            #{row.rowIndex}, #{row.columnIndex}, #{row.startCodePoint}, #{row.endCodePoint}, #{row.quote}
+        )
+    </insert>
+
+    <select id="evidence" resultType="com.zhishiku.kb.app.domain.conflict.ConflictEvidenceEntity">
+        SELECT id, finding_id, source_id, side, block_index, field, row_index, column_index,
+               start_code_point, end_code_point, quote
+        FROM kb_conflict_evidence
+        WHERE finding_id = #{findingId}
+        ORDER BY id
+    </select>
+
+    <insert id="insertReview" useGeneratedKeys="true" keyProperty="row.id" keyColumn="id">
+        INSERT INTO kb_conflict_review (finding_id, revision, decision, reason, command_hash, created_at)
+        VALUES (#{row.findingId}, #{row.revision}, #{row.decision}, #{row.reason},
+                #{row.commandHash}, #{row.createdAt})
+    </insert>
+
+    <select id="findingPair" resultType="long" timeout="3" useCache="false">
+        SELECT p.id FROM kb_conflict_finding f JOIN kb_conflict_pair p ON p.id = f.pair_id
+        WHERE f.id = #{findingId} AND p.check_id = #{checkId}
+    </select>
+
+    <!-- 复核与版本/日期修改串行；版本锁先于文档锁，与既有日期写入路径一致。 -->
+    <select id="lockSourceVersions" resultType="long" timeout="3" useCache="false" flushCache="true">
+        SELECT v.id FROM kb_document_version v
+        JOIN kb_conflict_source s ON s.version_id = v.id AND s.document_id = v.doc_id
+        JOIN kb_conflict_pair p ON p.check_id = s.check_id AND p.id = #{pairId}
+        WHERE s.check_id = #{checkId} AND (s.role = 'MAIN' OR s.id = p.reference_source_id)
+        ORDER BY v.id FOR UPDATE OF v
+    </select>
+    <select id="lockSourceDocuments" resultType="long" timeout="3" useCache="false" flushCache="true">
+        SELECT d.id FROM kb_document d JOIN kb_conflict_source s ON s.document_id = d.id
+        JOIN kb_conflict_pair p ON p.check_id = s.check_id AND p.id = #{pairId}
+        WHERE s.check_id = #{checkId} AND (s.role = 'MAIN' OR s.id = p.reference_source_id)
+        ORDER BY d.id FOR UPDATE OF d
+    </select>
+
+    <select id="reviews" resultType="com.zhishiku.kb.app.domain.conflict.ConflictReviewEntity">
+        SELECT id, finding_id, revision, decision, reason, command_hash, created_at
+        FROM kb_conflict_review
+        WHERE finding_id = #{findingId}
+        ORDER BY revision
+    </select>
+
+    <insert id="insertUsage">
+        INSERT INTO kb_conflict_usage (
+            usage_id, execution_digest, department_id, format_identity, reservation_tokens, usage_status,
+            prompt_tokens, completion_tokens, total_tokens, settlement_status, settlement_id,
+            settlement_receipt, created_at, execution_finalized_at, settled_at, retention_until
+        ) VALUES (
+            #{row.usageId}, #{row.executionDigest}, #{row.departmentId}, #{row.formatIdentity},
+            #{row.reservationTokens}, #{row.usageStatus}, #{row.promptTokens}, #{row.completionTokens},
+            #{row.totalTokens}, #{row.settlementStatus}, #{row.settlementId}, #{row.settlementReceipt},
+            #{row.createdAt}, #{row.executionFinalizedAt}, #{row.settledAt}, #{row.retentionUntil}
+        )
+    </insert>
+
+    <select id="lockUsage" resultType="com.zhishiku.kb.app.domain.conflict.ConflictUsageEntity">
+        SELECT usage_id, execution_digest, department_id, format_identity, reservation_tokens, usage_status,
+               prompt_tokens, completion_tokens, total_tokens, settlement_status, settlement_id,
+               settlement_receipt, created_at, execution_finalized_at, settled_at, retention_until
+        FROM kb_conflict_usage
+        WHERE usage_id = #{usageId}
+        FOR UPDATE
+    </select>
+
+    <select id="usageByExecutionDigest" resultType="com.zhishiku.kb.app.domain.conflict.ConflictUsageEntity">
+        SELECT usage_id, execution_digest, department_id, format_identity, reservation_tokens, usage_status,
+               prompt_tokens, completion_tokens, total_tokens, settlement_status, settlement_id,
+               settlement_receipt, created_at, execution_finalized_at, settled_at, retention_until
+        FROM kb_conflict_usage
+        WHERE execution_digest = #{executionDigest}
+    </select>
+
+    <select id="usagesByCheckForUpdate" resultType="com.zhishiku.kb.app.domain.conflict.ConflictUsageEntity">
+        SELECT u.usage_id, u.execution_digest, u.department_id, u.format_identity, u.reservation_tokens,
+               u.usage_status, u.prompt_tokens, u.completion_tokens, u.total_tokens, u.settlement_status,
+               u.settlement_id, u.settlement_receipt, u.created_at, u.execution_finalized_at,
+               u.settled_at, u.retention_until
+        FROM kb_conflict_pair p
+        JOIN kb_conflict_usage u ON u.usage_id = p.usage_id
+        WHERE p.check_id = #{checkId}
+        ORDER BY u.usage_id
+        FOR UPDATE OF u
+    </select>
+
+    <update id="finalizeUsage">
+        UPDATE kb_conflict_usage
+        SET usage_status = #{usageStatus}, prompt_tokens = #{promptTokens},
+            completion_tokens = #{completionTokens}, total_tokens = #{totalTokens},
+            execution_finalized_at = #{executionFinalizedAt}, retention_until = #{retentionUntil}
+        WHERE usage_id = #{usageId} AND execution_finalized_at IS NULL
+    </update>
+
+    <!-- 只从独立用量事实扫描已终结待确认项；个人内容清理不妨碍收尾。 -->
+    <select id="pendingSettlements" resultType="java.util.UUID" timeout="3" useCache="false">
+        SELECT usage_id FROM kb_conflict_usage
+        WHERE execution_finalized_at IS NOT NULL AND settlement_id IS NOT NULL
+          AND settlement_status IN ('PENDING', 'RESERVED')
+        <if test="after != null">AND usage_id &gt; #{after}</if>
+        ORDER BY usage_id
+        LIMIT #{limit}
+    </select>
+
+    <update id="updateUsageSettlement">
+        UPDATE kb_conflict_usage
+        SET settlement_status = #{settlementStatus}, settlement_id = #{settlementId},
+            settlement_receipt = #{settlementReceipt}, settled_at = #{settledAt},
+            retention_until = #{retentionUntil}
+        WHERE usage_id = #{usageId} AND settlement_status = #{expectedStatus}
+    </update>
+
+    <insert id="insertCommandReceipt" useGeneratedKeys="true" keyProperty="row.id" keyColumn="id">
+        INSERT INTO kb_conflict_command_receipt (
+            request_hash, command_type, payload_hash, state, result_code, target_opaque_id,
+            check_id, owner_user_id, created_at
+        ) VALUES (
+            #{row.requestHash}, #{row.commandType}, #{row.payloadHash}, #{row.state}, #{row.resultCode},
+            #{row.targetOpaqueId}, #{row.checkId}, #{row.ownerUserId}, #{row.createdAt}
+        )
+    </insert>
+
+    <select id="commandReceipt" resultType="com.zhishiku.kb.app.domain.conflict.ConflictCommandReceiptEntity">
+        SELECT id, request_hash, command_type, payload_hash, state, result_code,
+               target_opaque_id, check_id, owner_user_id, created_at
+        FROM kb_conflict_command_receipt
+        WHERE request_hash = #{requestHash} AND owner_user_id = #{ownerUserId}
+    </select>
+
+    <select id="commandExists" resultType="boolean" useCache="false">
+        SELECT EXISTS (SELECT 1 FROM kb_conflict_command_receipt WHERE request_hash = #{requestHash})
+    </select>
+
+    <!-- 取消已终结生成，但原执行仍可能返回可靠用量；只补齐未知事实，不能重写已知统计。 -->
+    <update id="confirmLateUsage">
+        UPDATE kb_conflict_usage
+        SET usage_status = #{usageStatus}, prompt_tokens = #{promptTokens}, completion_tokens = #{completionTokens},
+            total_tokens = #{totalTokens},
+            settlement_status = CASE WHEN settlement_status = 'SETTLED' THEN 'REVIEW' ELSE settlement_status END,
+            settled_at = CASE WHEN settlement_status = 'SETTLED' THEN NULL ELSE settled_at END,
+            retention_until = CASE WHEN settlement_status = 'SETTLED' THEN NULL ELSE retention_until END
+        WHERE usage_id = #{usageId} AND usage_status = 'UNKNOWN' AND execution_finalized_at IS NOT NULL
+          AND settlement_status IN ('PENDING', 'RESERVED', 'REVIEW', 'SETTLED')
+    </update>
+
+    <!-- 最小回执不恢复个人内容；过期后即使清理任务尚未执行也不返回。 -->
+    <select id="liveCommandReceipt" resultType="com.zhishiku.kb.app.domain.conflict.ConflictCommandReceiptEntity"
+            timeout="3" useCache="false" flushCache="true">
+        SELECT r.command_type, r.state, r.result_code, r.created_at
+        FROM kb_conflict_command_receipt r
+        JOIN kb_conflict_check c ON c.id = r.check_id AND c.owner_user_id = r.owner_user_id
+        WHERE r.request_hash = #{requestHash} AND r.owner_user_id = #{ownerUserId}
+          AND (c.content_expires_at IS NULL OR c.content_expires_at &gt; clock_timestamp())
+    </select>
+
+    <select id="tombstone" resultType="com.zhishiku.kb.app.domain.conflict.ConflictRequestTombstoneEntity">
+        SELECT request_hash, request_type, state, cleared_at
+        FROM kb_conflict_request_tombstone
+        WHERE request_hash = #{requestHash}
+    </select>
+
+    <insert id="insertTombstone">
+        INSERT INTO kb_conflict_request_tombstone (request_hash, request_type, state, cleared_at)
+        VALUES (#{row.requestHash}, #{row.requestType}, #{row.state}, #{row.clearedAt})
+    </insert>
+
+    <select id="expiredContent" resultType="com.zhishiku.kb.app.domain.conflict.ConflictCheckEntity">
+        SELECT id, owner_user_id, owner_auth_epoch, create_request_hash, payload_hash, status, created_at, started_at,
+               finished_at, content_expires_at, config_fingerprint
+        FROM kb_conflict_check
+        WHERE content_expires_at &lt;= #{now} AND status IN ('COMPLETED', 'INCOMPLETE', 'CANCELLED')
+        ORDER BY content_expires_at, id
+        LIMIT #{limit}
+        FOR UPDATE SKIP LOCKED
+    </select>
+
+    <delete id="deleteExpiredContent">
+        DELETE FROM kb_conflict_check
+        WHERE id = #{checkId} AND content_expires_at &lt;= #{now}
+          AND status IN ('COMPLETED', 'INCOMPLETE', 'CANCELLED')
+    </delete>
+
+    <delete id="deleteSettledContent">
+        DELETE FROM kb_conflict_check c
+        WHERE c.id = #{checkId} AND c.owner_user_id = #{ownerUserId}
+          AND c.status IN ('COMPLETED', 'INCOMPLETE', 'CANCELLED')
+          AND NOT EXISTS (
+              SELECT 1
+              FROM kb_conflict_pair p
+              JOIN kb_conflict_usage u ON u.usage_id = p.usage_id
+              WHERE p.check_id = c.id
+                AND (p.status IN ('PENDING', 'RUNNING')
+                    OR u.settlement_status NOT IN ('SETTLED', 'NOT_REQUIRED'))
+          )
+    </delete>
+
+    <select id="expiredUsage" resultType="com.zhishiku.kb.app.domain.conflict.ConflictUsageEntity">
+        SELECT usage_id, execution_digest, department_id, format_identity, reservation_tokens, usage_status,
+               prompt_tokens, completion_tokens, total_tokens, settlement_status, settlement_id,
+               settlement_receipt, created_at, execution_finalized_at, settled_at, retention_until
+        FROM kb_conflict_usage
+        WHERE retention_until &lt;= #{now} AND settlement_status IN ('SETTLED', 'NOT_REQUIRED')
+          AND NOT EXISTS (
+              SELECT 1 FROM kb_conflict_pair p WHERE p.usage_id = kb_conflict_usage.usage_id
+          )
+        ORDER BY retention_until, usage_id
+        LIMIT #{limit}
+        FOR UPDATE SKIP LOCKED
+    </select>
+
+    <!-- 受理时即无法检查的用量无需结算；补齐其既有用量保留期，避免永久无期限记录。 -->
+    <update id="initializeUsageRetention">
+        UPDATE kb_conflict_usage SET retention_until = execution_finalized_at + make_interval(days =&gt; #{days})
+        WHERE usage_id IN (SELECT usage_id FROM kb_conflict_usage
+            WHERE settlement_status = 'NOT_REQUIRED' AND execution_finalized_at IS NOT NULL AND retention_until IS NULL
+            ORDER BY created_at, usage_id LIMIT #{limit} FOR UPDATE SKIP LOCKED)
+    </update>
+
+    <delete id="deleteExpiredUsage">
+        DELETE FROM kb_conflict_usage u
+        WHERE u.usage_id = #{usageId} AND u.retention_until &lt;= #{now}
+          AND u.settlement_status IN ('SETTLED', 'NOT_REQUIRED')
+          AND NOT EXISTS (SELECT 1 FROM kb_conflict_pair p WHERE p.usage_id = u.usage_id)
+    </delete>
+</mapper>

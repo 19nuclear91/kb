@@ -1,6 +1,7 @@
 import { adminGapRouteKind, gapRouteKind } from './knowledgeGaps/routes';
 import { cardRouteKind } from './answerCards/routes';
 import { knowledgeRoute } from './subscriptions/routes';
+import { conflictRoute } from './knowledgeConflicts/routes';
 
 export const navigation = [
   { path: '/documents', label: '文档中心', mark: '01' },
@@ -17,9 +18,11 @@ export const navigation = [
   { path: '/subscriptions', label: '知识订阅', mark: '12' },
   { path: '/updates', label: '我的更新', mark: '13' },
   { path: '/digests', label: '每周汇总', mark: '14' },
+  { path: '/knowledge-conflicts', label: '我的冲突检查', mark: '15' },
 ] as const;
 
 export function safeReturnPath(value: unknown): string {
+  if (conflictRoute(value)) return value as string;
   if (typeof value === 'string') {
     const health = /^\/admin\/spaces\/([1-9]\d{0,18})\/health-radar$/.exec(value);
     if (health && BigInt(health[1]) <= 9223372036854775807n) return value;

@@ -28,6 +28,13 @@ kb:
   metadata-suggestions:
     enabled: ${KB_METADATA_SUGGESTIONS_ENABLED:false}
     secret: ${KB_METADATA_SUGGESTIONS_SECRET:}
+  document-conflict:
+    enabled: ${KB_DOCUMENT_CONFLICT_ENABLED:false}
+    protocol-version: ${KB_DOCUMENT_CONFLICT_PROTOCOL_VERSION:kb-document-conflict-v1}
+    secret: ${KB_DOCUMENT_CONFLICT_SECRET:}
+    signature-window-seconds: ${KB_DOCUMENT_CONFLICT_SIGNATURE_WINDOW_SECONDS:30}
+    nonce-ttl-seconds: ${KB_DOCUMENT_CONFLICT_NONCE_TTL_SECONDS:90}
+    permit-poll-interval-ms: ${KB_DOCUMENT_CONFLICT_PERMIT_POLL_INTERVAL_MS:2000}
   auth:
     internal:
       secret: ${KB_AUTH_INTERNAL_SECRET:}

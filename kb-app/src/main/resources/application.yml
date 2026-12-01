@@ -98,6 +98,15 @@ kb:
     enabled: ${KB_METADATA_SUGGESTIONS_ENABLED:false}
     ai-base-url: ${KB_AI_BASE_URL:}
     secret: ${KB_METADATA_SUGGESTIONS_SECRET:}
+  document-conflict:
+    enabled: ${KB_DOCUMENT_CONFLICT_ENABLED:false}
+    accepting: ${KB_DOCUMENT_CONFLICT_ACCEPTING:true}
+    ai-base-url: ${KB_AI_BASE_URL:}
+    reservation-tokens: ${KB_DOCUMENT_CONFLICT_RESERVATION_TOKENS:12000}
+    protocol-version: ${KB_DOCUMENT_CONFLICT_PROTOCOL_VERSION:kb-document-conflict-v1}
+    secret: ${KB_DOCUMENT_CONFLICT_SECRET:}
+    signature-window-seconds: ${KB_DOCUMENT_CONFLICT_SIGNATURE_WINDOW_SECONDS:30}
+    nonce-ttl-seconds: ${KB_DOCUMENT_CONFLICT_NONCE_TTL_SECONDS:90}
   validity:
     # 全站业务日期口径；上线后不得修改，只接受地区 ID。
     business-time-zone: ${KB_VALIDITY_BUSINESS_TIME_ZONE:Asia/Shanghai}

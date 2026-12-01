@@ -19,6 +19,9 @@
             <when test="purpose != null and purpose.name() == 'COMMENT_TARGET'">
                 d.status &lt;&gt; 'archived' AND <include refid="commentTargetEvidence"/>
             </when>
+            <when test="purpose != null and purpose.name() == 'CONFLICT_SOURCE'">
+                <include refid="commentTargetEvidence"/>
+            </when>
             <otherwise>FALSE</otherwise>
         </choose>
         AND

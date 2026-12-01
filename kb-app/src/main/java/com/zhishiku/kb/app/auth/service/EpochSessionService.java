@@ -112,6 +112,20 @@ public class EpochSessionService {
         }
     }
 
+    /** 内部执行许可只持有检查创建时的认证代次，不保存或复用原始会话令牌。 */
+    public boolean executionIdentityCurrent(long userId, long expectedAuthEpoch) {
+        if (userId <= 0 || expectedAuthEpoch <= 0) {
+            return false;
+        }
+        try {
+            AuthenticationIdentity identity = current(userId);
+            return identity.authEpoch() == expectedAuthEpoch && identity.enabled() && identity.departmentEnabled()
+                    && !identity.mustChangePassword();
+        } catch (ApiException invalidOrUnavailable) {
+            throw invalidOrUnavailable;
+        }
+    }
+
     /** 供按代次清理使用；读取失败向上传播，不能当作不存在。 */
     public Session recorded(String token) {
         SaSession session = logic.getTokenSessionByToken(token, false);

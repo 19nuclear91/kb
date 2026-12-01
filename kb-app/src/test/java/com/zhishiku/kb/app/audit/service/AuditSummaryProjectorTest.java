@@ -29,6 +29,7 @@ class AuditSummaryProjectorTest {
         var projector = new AuditSummaryProjector();
         for (AuditScope scope : AuditScope.values()) {
             String after = switch (scope) {
+                case KNOWLEDGE_CONFLICT_REVIEW -> "{}";
                 case AUTH_LOGIN_SUCCESS, AUTH_LOGIN_FAILURE ->
                         "{\"username\":\"attempted\",\"token\":\"private-token\"}";
                 case SSO_LOGIN -> "{\"platform\":\"feishu\",\"resultCode\":\"OK\",\"subject\":\"private-subject\"}";

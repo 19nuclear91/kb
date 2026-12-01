@@ -185,7 +185,7 @@ public class AuditSummaryProjector {
             case PARSE_DEAD_LETTER_QUERY, PARSE_DEAD_LETTER_REPLAY -> fields("status", Kind.DEAD_LETTER_STATUS);
             case SSO_LOGIN -> fields("platform", Kind.SSO_PLATFORM, "resultCode", Kind.SSO_RESULT);
             case SSO_BIND -> fields("platform", Kind.SSO_PLATFORM, "resultCode", Kind.SSO_RESULT, "bound", Kind.BOOL);
-            case EXTERNAL_BIND, EXTERNAL_UNBIND, AUTH_LOGIN_SUCCESS, AUTH_LOGIN_FAILURE -> Map.of();
+            case EXTERNAL_BIND, EXTERNAL_UNBIND, AUTH_LOGIN_SUCCESS, AUTH_LOGIN_FAILURE, KNOWLEDGE_CONFLICT_REVIEW -> Map.of();
         };
     }
 

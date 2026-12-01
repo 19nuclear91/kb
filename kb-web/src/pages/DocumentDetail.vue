@@ -195,6 +195,7 @@ function uploaded(result: UploadResult) {
   <KbAlert v-if="blocked" type="info" title="文档当前不可查看"><template #action><ElButton @click="recheck">重新读取</ElButton></template></KbAlert>
   <template v-if="detail">
     <p><RouterLink :to="`/subscriptions/documents/${documentId}`">订阅此文档的正式发布</RouterLink></p>
+    <p v-if="capabilities.data?.canEditMetadata && detail.currentVersionId"><RouterLink :to="`/knowledge-conflicts/new/${documentId}`">检查数值与期限疑点</RouterLink>（需重新核对当前发布版本）</p>
     <section class="panel"><div class="toolbar"><ElTag type="info">密级 {{ detail.securityLevel }}</ElTag><span class="muted">当前发布：{{ detail.currentVersionNo == null ? '尚无版本' : `v${detail.currentVersionNo}` }}</span></div>
       <ElSpace wrap><FavoriteButton :id="documentId" :favorites="favorites" />
         <RouterLink v-if="adminAccess.canManageSpace(detail.spaceId) || adminAccess.has(perm.securityLevelWrite)" :to="`/admin/documents/${documentId}`">管理此文档</RouterLink>

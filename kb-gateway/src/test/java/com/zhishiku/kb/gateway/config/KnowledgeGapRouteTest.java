@@ -34,7 +34,10 @@ class KnowledgeGapRouteTest {
                     "/api/answer-cards/commands/query", "/api/answer-cards/1/reviews/2/approve", "/api/answer-cards/invalid/unknown",
                     "/api/knowledge-subscriptions", "/api/knowledge-subscriptions/candidates", "/api/knowledge-subscriptions/receipts/query",
                     "/api/knowledge-subscription-preferences", "/api/knowledge-updates", "/api/knowledge-updates/invalid",
-                    "/api/knowledge-digests", "/api/knowledge-digests/id/documents/1")) {
+                    "/api/knowledge-digests", "/api/knowledge-digests/id/documents/1",
+                    "/api/knowledge-conflict-checks", "/api/knowledge-conflict-checks/candidates",
+                    "/api/knowledge-conflict-checks/51", "/api/knowledge-conflict-checks/51/findings/81/reviews",
+                    "/api/knowledge-conflict-checks/51/cancel", "/api/knowledge-conflict-checks/commands/uuid")) {
                 for (HttpMethod method : List.of(HttpMethod.GET, HttpMethod.POST, HttpMethod.PUT, HttpMethod.PATCH,
                         HttpMethod.DELETE, HttpMethod.OPTIONS)) {
                     var exchange = MockServerWebExchange.from(MockServerHttpRequest.method(method, URI.create(path)));
@@ -59,7 +62,8 @@ class KnowledgeGapRouteTest {
             }
             for (String excluded : List.of("/api/knowledge-gapsx", "/knowledge-gaps", "/internal/knowledge-gaps", "/actuator/health",
                     "/api/answer-cardsx", "/internal/answer-cards", "/answer-cards", "/internal/knowledge-subscriptions",
-                    "/api/knowledge-subscriptionsx", "/knowledge-updates")) {
+                    "/api/knowledge-subscriptionsx", "/knowledge-updates", "/api/knowledge-conflict-checksx",
+                    "/internal/knowledge-conflicts/run", "/internal/knowledge-conflicts/permit", "/internal/knowledge-conflicts/settle")) {
                 for (var route : routes) {
                     var definition = route.getPredicates().stream().filter(value -> value.getName().equals("Path")).findFirst().orElseThrow();
                     var predicate = new PathRoutePredicateFactory().apply(new PathRoutePredicateFactory.Config()

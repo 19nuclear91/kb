@@ -36,8 +36,8 @@ class ChatQuotaAuditServiceTest {
             doReturn(Flux.just(response)).when(redis).execute(any(), anyList(), anyList());
             var principals = mock(QuotaPrincipalClient.class);
             when(principals.resolve("secret-token")).thenReturn(Mono.just(new QuotaPrincipal(8, 42)));
-            var service = new ChatQuotaAuditService(PROPS, mock(ChatAuditSink.class), principals, redis, CLOCK);
-            service.setTelemetry(new com.zhishiku.kb.ai.telemetry.DependencyTelemetry(meters));
+            var service = new ChatQuotaAuditService(PROPS, mock(ChatAuditSink.class), principals, redis, CLOCK,
+                    new com.zhishiku.kb.ai.telemetry.DependencyTelemetry(meters));
             var acquisition = service.acquire("secret-token", 10);
             assertThat(meters.getMeters()).isEmpty();
             StepVerifier.create(acquisition).expectError(ChatQuotaAuditService.QuotaExceededException.class).verify();

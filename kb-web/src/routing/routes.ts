@@ -33,6 +33,8 @@ export const routes: RouteRecordRaw[] = [
       page('/updates', 'KnowledgePage'), page('/updates/:id', 'KnowledgePage'),
       page('/digests', 'KnowledgePage'), page('/digests/:id', 'KnowledgePage'),
       page('/stewardship', 'StewardshipPage'),
+      page('/knowledge-conflicts', 'ConflictPage'), page('/knowledge-conflicts/new', 'ConflictPage'),
+      page('/knowledge-conflicts/new/:documentId', 'ConflictPage'), page('/knowledge-conflicts/:checkId', 'ConflictPage'),
       page('/answer-cards', 'AnswerCardsPage'),
       page('/answer-cards/workspace', 'AnswerCardWorkspacesPage', { allow: canWorkCards, title: '标准答案维护与审核' }),
       page('/answer-cards/management', 'AnswerCardManagementPage', { allow: canManageCards, title: '标准答案责任人管理' }),

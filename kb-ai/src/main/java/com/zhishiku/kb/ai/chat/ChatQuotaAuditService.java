@@ -1,6 +1,9 @@
 package com.zhishiku.kb.ai.chat;
 
 import com.zhishiku.kb.common.security.QuotaPrincipal;
+import com.zhishiku.kb.common.domain.dto.conflict.ConflictProtocol;
+import com.zhishiku.kb.common.enums.conflict.ConflictSettlementStatus;
+import com.zhishiku.kb.common.enums.conflict.ConflictUsageStatus;
 import com.zhishiku.kb.ai.telemetry.DependencyTelemetry;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.slf4j.Logger;
@@ -21,6 +24,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 按部门执行持久化 AI 配额，并写入不含正文的审计摘要。
@@ -54,7 +58,7 @@ public class ChatQuotaAuditService {
                 if marker then
                     if marker == 'REJECTED:' .. ARGV[9] then return 0 end
                     local expiry = tonumber(redis.call('ZSCORE', KEYS[2], lease_id) or '0')
-                    if marker == 'RESERVED:' .. ARGV[9] and expiry > now then return 1 end
+                    if marker == 'RESERVED:' .. ARGV[9] and expiry > now and ARGV[12] ~= 'ONCE' then return 1 end
                     return -3
                 end
             end
@@ -133,16 +137,42 @@ public class ChatQuotaAuditService {
             return 1
             """, Long.class);
 
+    private static final RedisScript<Long> CONFLICT_RELEASE_SCRIPT = RedisScript.of("""
+            local marker = redis.call('GET', KEYS[5])
+            local done = 'DONE:' .. ARGV[2] .. ':' .. ARGV[5]
+            if marker == done then return 1 end
+            if marker == 'REJECTED:' .. ARGV[2] and ARGV[5] == 'NOT_INVOKED:-:-' then return 1 end
+            if marker ~= 'RESERVED:' .. ARGV[2] then return 0 end
+            if ARGV[6] and tonumber(redis.call('ZSCORE', KEYS[1], ARGV[1]) or '0') > tonumber(ARGV[6]) then return -1 end
+            -- Redis脚本出错不回滚已执行指令；先留中间态，禁止未知故障后重复扣额。
+            redis.call('SET', KEYS[5], 'SETTLING', 'EX', ARGV[4])
+            local reserved = tonumber(redis.call('HGET', KEYS[3], ARGV[1]) or '0')
+            if reserved > 0 then
+                local remaining = redis.call('DECRBY', KEYS[2], reserved)
+                if remaining <= 0 then redis.call('DEL', KEYS[2]) end
+                redis.call('HDEL', KEYS[3], ARGV[1])
+            end
+            redis.call('ZREM', KEYS[1], ARGV[1])
+            if ARGV[3] ~= '0' then
+                local existed = redis.call('EXISTS', KEYS[4])
+                redis.call('INCRBY', KEYS[4], ARGV[3])
+                if existed == 0 then redis.call('EXPIRE', KEYS[4], 60) end
+            end
+            redis.call('SET', KEYS[5], done, 'EX', ARGV[4])
+            return 1
+            """, Long.class);
+
     private final AiProperties props;
     private final ChatAuditSink sink;
     private final QuotaPrincipalClient principalClient;
     private final ReactiveStringRedisTemplate redis;
     private final Clock clock;
-    private DependencyTelemetry telemetry = DependencyTelemetry.NOOP;
+    private final DependencyTelemetry telemetry;
 
     @Autowired
-    public void setTelemetry(DependencyTelemetry telemetry) {
-        this.telemetry = telemetry;
+    public ChatQuotaAuditService(AiProperties props, ChatAuditSink sink, QuotaPrincipalClient principalClient,
+                                 ReactiveStringRedisTemplate redis, DependencyTelemetry telemetry) {
+        this(props, sink, principalClient, redis, Clock.systemUTC(), telemetry);
     }
 
     public ChatQuotaAuditService(AiProperties props,
@@ -155,13 +185,19 @@ public class ChatQuotaAuditService {
     ChatQuotaAuditService(AiProperties props,
                           ChatAuditSink sink,
                           QuotaPrincipalClient principalClient,
-                          ReactiveStringRedisTemplate redis,
-                          Clock clock) {
+                           ReactiveStringRedisTemplate redis,
+                           Clock clock) {
+        this(props, sink, principalClient, redis, clock, DependencyTelemetry.NOOP);
+    }
+
+    ChatQuotaAuditService(AiProperties props, ChatAuditSink sink, QuotaPrincipalClient principalClient,
+                          ReactiveStringRedisTemplate redis, Clock clock, DependencyTelemetry telemetry) {
         this.props = props;
         this.sink = sink;
         this.principalClient = principalClient;
         this.redis = redis;
         this.clock = clock;
+        this.telemetry = telemetry;
     }
 
     /**
@@ -345,6 +381,189 @@ public class ChatQuotaAuditService {
                         Duration.ofMillis(props.redisRetryBackoffMs()))
                 .jitter(0.0)
                 .onRetryExhaustedThrow((spec, signal) -> signal.failure());
+    }
+
+    /** 与聊天和资料建议共享同一部门请求、并发和 token key，仅执行标识独立。 */
+    public ConflictLease reserveConflict(ConflictProtocol.Run run) {
+        if (run == null || run.executionId() == null || run.departmentId() <= 0
+                || run.reservationTokens() <= 0 || run.reservationTokens() > props.maxTokensPerRequest()) {
+            throw new QuotaUnavailableException("冲突检查额度预留无效");
+        }
+        long now = clock.millis();
+        String prefix = props.quotaKeyPrefix() + ":dept:" + run.departmentId();
+        String digest = conflictDigest(run.executionId().toString());
+        String marker = prefix + ":document-conflict:" + digest;
+        String leaseId = "document-conflict:" + digest;
+        Long result;
+        try {
+            result = execute(ACQUIRE_SCRIPT, List.of(prefix + ":requests", prefix + ":active",
+                            prefix + ":tokens:used", prefix + ":tokens:reserved",
+                            prefix + ":tokens:reservations", marker),
+                    List.of(Long.toString(now), Integer.toString(props.requestsPerMinute()),
+                            Long.toString(Math.min(run.deadline().toEpochMilli(), now + props.quotaLeaseSeconds() * 1000L)),
+                            "60", Integer.toString(props.maxConcurrent()), leaseId,
+                            Integer.toString(props.quotaLeaseSeconds()), Integer.toString(props.tokenBudgetPerMinute()),
+                            Long.toString(run.reservationTokens()), "86400", Long.toString(run.deadline().toEpochMilli()), "ONCE"))
+                    .next().block(Duration.ofSeconds(3));
+        } catch (RuntimeException unavailable) {
+            throw new QuotaUnavailableException("冲突检查额度预留未确认", unavailable);
+        }
+        if (result == null) {
+            throw new QuotaUnavailableException("冲突检查额度预留未确认");
+        }
+        if (result != 1L) {
+            return null;
+        }
+        return new ConflictLease(run.departmentId(), leaseId, marker, run.executionId(), run.reservationTokens(),
+                prefix + ":active", prefix + ":tokens:reserved", prefix + ":tokens:reservations",
+                prefix + ":tokens:used");
+    }
+
+    public final class ConflictLease {
+        private final long departmentId;
+        private final String leaseId;
+        private final String marker;
+        private final UUID executionId;
+        private final long reservation;
+        private final String activeKey;
+        private final String reservedKey;
+        private final String reservationsKey;
+        private final String usedKey;
+        private final AtomicBoolean finished = new AtomicBoolean();
+
+        private ConflictLease(long departmentId, String leaseId, String marker, UUID executionId, long reservation,
+                              String activeKey, String reservedKey, String reservationsKey, String usedKey) {
+            this.departmentId = departmentId;
+            this.leaseId = leaseId;
+            this.marker = marker;
+            this.executionId = executionId;
+            this.reservation = reservation;
+            this.activeKey = activeKey;
+            this.reservedKey = reservedKey;
+            this.reservationsKey = reservationsKey;
+            this.usedKey = usedKey;
+        }
+
+        public boolean renew() {
+            long now = clock.millis();
+            Long result = withRedisRetry(execute(RENEW_SCRIPT,
+                    List.of(activeKey, reservedKey, reservationsKey), List.of(leaseId,
+                            Long.toString(now + props.quotaLeaseSeconds() * 1000L),
+                            Integer.toString(props.quotaLeaseSeconds()), Long.toString(now))))
+                    .next().block(Duration.ofSeconds(3));
+            return Long.valueOf(1L).equals(result);
+        }
+
+        /** 未知 usage 按原预留保守占额，避免被记成零；实际事实另由 app 单对账本保存。 */
+        public boolean finish(ConflictProtocol.Outcome outcome) {
+            if (finished.get()) {
+                return true;
+            }
+            String fact = conflictUsage(outcome.usageStatus(), outcome.promptTokens(), outcome.completionTokens());
+            long charged = outcome.usageStatus() == com.zhishiku.kb.common.enums.conflict.ConflictUsageStatus.UNKNOWN
+                    ? reservation : outcome.usageStatus() == com.zhishiku.kb.common.enums.conflict.ConflictUsageStatus.NOT_INVOKED
+                    ? 0 : Math.addExact(outcome.promptTokens(), outcome.completionTokens());
+            Long result = withRedisRetry(execute(CONFLICT_RELEASE_SCRIPT,
+                    List.of(activeKey, reservedKey, reservationsKey, usedKey, marker),
+                    List.of(leaseId, Long.toString(reservation), Long.toString(charged), "86400", fact)))
+                    .next().block(Duration.ofSeconds(3));
+            if (Long.valueOf(1L).equals(result)) {
+                finished.set(true);
+                return true;
+            }
+            return false;
+        }
+
+        public long departmentId() {
+            return departmentId;
+        }
+
+        public long reservationTokens() {
+            return reservation;
+        }
+
+        @Override
+        public String toString() {
+            return "ConflictQuotaLease[executionId=" + executionId + "]";
+        }
+    }
+
+    /** 原结算核对只读取或收尾原租约；缺失证据保持待核查，绝不重新预留或启动分析。 */
+    public ConflictProtocol.Settlement settleConflict(ConflictProtocol.Settle command) {
+        if (command == null || command.executionDigest() == null || !command.executionDigest().matches("[0-9a-f]{64}")
+                || command.usageId() == null || command.settlementId() == null || command.departmentId() <= 0
+                || command.reservationTokens() < 1 || command.reservationTokens() > 12000) {
+            throw new IllegalArgumentException("原结算身份无效");
+        }
+        String expected = conflictUsage(command.usageStatus(), command.promptTokens(), command.completionTokens());
+        String prefix = props.quotaKeyPrefix() + ":dept:" + command.departmentId();
+        String lease = "document-conflict:" + command.executionDigest();
+        String markerKey = prefix + ":" + lease;
+        String marker = redis.opsForValue().get(markerKey).block(Duration.ofSeconds(3));
+        if (("RESERVED:" + command.reservationTokens()).equals(marker)) {
+            long charge = command.usageStatus() == ConflictUsageStatus.UNKNOWN ? command.reservationTokens()
+                    : command.usageStatus() == ConflictUsageStatus.NOT_INVOKED ? 0
+                    : Math.addExact(command.promptTokens(), command.completionTokens());
+            Long result = execute(CONFLICT_RELEASE_SCRIPT,
+                    List.of(prefix + ":active", prefix + ":tokens:reserved", prefix + ":tokens:reservations", prefix + ":tokens:used", markerKey),
+                    List.of(lease, Long.toString(command.reservationTokens()), Long.toString(charge), "86400", expected,
+                            Long.toString(clock.millis()))).next().block(Duration.ofSeconds(3));
+            if (Long.valueOf(-1).equals(result)) {
+                return conflictSettlement(command, ConflictSettlementStatus.PENDING, command.usageStatus(),
+                        command.promptTokens(), command.completionTokens(), null);
+            }
+            marker = redis.opsForValue().get(markerKey).block(Duration.ofSeconds(3));
+        }
+        String donePrefix = "DONE:" + command.reservationTokens() + ":";
+        ConflictUsageStatus usage = command.usageStatus();
+        Long prompt = command.promptTokens();
+        Long completion = command.completionTokens();
+        ConflictSettlementStatus status = ConflictSettlementStatus.REVIEW;
+        if (marker != null && marker.startsWith(donePrefix)) {
+            String fact = marker.substring(donePrefix.length());
+            String[] parts = fact.split(":", -1);
+            if (parts.length == 3) {
+                var storedUsage = ConflictUsageStatus.valueOf(parts[0]);
+                Long storedPrompt = "-".equals(parts[1]) ? null : Long.valueOf(parts[1]);
+                Long storedCompletion = "-".equals(parts[2]) ? null : Long.valueOf(parts[2]);
+                conflictUsage(storedUsage, storedPrompt, storedCompletion);
+                if (expected.equals(fact) || usage == ConflictUsageStatus.UNKNOWN) {
+                    usage = storedUsage;
+                    prompt = storedPrompt;
+                    completion = storedCompletion;
+                    status = usage == ConflictUsageStatus.NOT_INVOKED ? ConflictSettlementStatus.NOT_REQUIRED : ConflictSettlementStatus.SETTLED;
+                }
+            }
+        } else if (usage == ConflictUsageStatus.NOT_INVOKED
+                && (marker == null || marker.equals("REJECTED:" + command.reservationTokens()))) {
+            status = ConflictSettlementStatus.NOT_REQUIRED;
+        }
+        String receipt = status == ConflictSettlementStatus.SETTLED || status == ConflictSettlementStatus.NOT_REQUIRED
+                ? conflictDigest(command.executionDigest() + "|" + command.departmentId() + "|" + command.usageId() + "|"
+                + command.settlementId() + "|" + conflictUsage(usage, prompt, completion)) : null;
+        return conflictSettlement(command, status, usage, prompt, completion, receipt);
+    }
+
+    private static ConflictProtocol.Settlement conflictSettlement(ConflictProtocol.Settle command, ConflictSettlementStatus status,
+                                                                  ConflictUsageStatus usage, Long prompt, Long completion, String receipt) {
+        return new ConflictProtocol.Settlement(command.usageId(), command.settlementId(), status, usage, prompt, completion, receipt);
+    }
+
+    private static String conflictUsage(ConflictUsageStatus status, Long prompt, Long completion) {
+        if (status == null || status == ConflictUsageStatus.KNOWN && (prompt == null || completion == null || prompt < 0
+                || completion < 0 || prompt > Long.MAX_VALUE - completion)
+                || status != ConflictUsageStatus.KNOWN && (prompt != null || completion != null)) {
+            throw new IllegalArgumentException("用量事实无效");
+        }
+        return status + ":" + (prompt == null ? "-" : prompt) + ":" + (completion == null ? "-" : completion);
+    }
+
+    private static String conflictDigest(String value) {
+        try {
+            return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256不可用");
+        }
     }
 
     private static String fingerprint(String tokenValue) {

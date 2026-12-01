@@ -14,7 +14,7 @@ import org.apache.ibatis.annotations.Param;
 import java.util.List;
 
 /**
- * 文档查询与生命周期写入。所有读取方法都接收已解析的权限范围。
+ * 文档查询与生命周期写入。所有读取方法都接收已解析的权限范围；CONFLICT_SOURCE只允许实际发布版本。
  */
 @Mapper
 public interface DocumentMapper {

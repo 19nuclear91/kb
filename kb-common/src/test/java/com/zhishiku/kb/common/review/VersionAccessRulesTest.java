@@ -19,7 +19,8 @@ class VersionAccessRulesTest {
                 for (boolean participant : List.of(false, true)) {
                     assertThat(VersionAccessRules.allows(version, purpose, false, participant)).isFalse();
                     boolean expected = version == candidate ? purpose == VersionAccessPurpose.INTERACTIVE && participant
-                            : version == oldHistory ? purpose != VersionAccessPurpose.COMMENT_TARGET : true;
+                            : version == oldHistory ? purpose != VersionAccessPurpose.COMMENT_TARGET
+                            && purpose != VersionAccessPurpose.CONFLICT_SOURCE : true;
                     assertThat(VersionAccessRules.allows(version, purpose, true, participant)).isEqualTo(expected);
                 }
     }

@@ -8,6 +8,8 @@ import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.mock.http.client.reactive.MockClientHttpRequest;
+import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.ClientRequest;
 import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -17,6 +19,7 @@ import reactor.test.StepVerifier;
 import reactor.test.publisher.TestPublisher;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -103,6 +106,62 @@ class OpenAiChatTransportTest {
                 .isEqualTo(ChatModelFailure.Kind.ALREADY_SUBSCRIBED)).verify();
         assertThat(calls.get()).isEqualTo(1);
         verify(prepared).encode();
+    }
+
+    @Test
+    void conflictFormatUsesTheIsolatedTransportWithOnlyValidatedServerCredentials() {
+        var settings = ChatModelPropertiesTest.configured();
+        String output = "{\"findings\":[]}";
+        String delta = OpenAiSseDecoderTest.event(
+                "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"{\\\"findings\\\":[]}\"}}]}");
+        String wire = delta + OpenAiSseDecoderTest.stop()
+                + OpenAiSseDecoderTest.usage("20", "4") + OpenAiSseDecoderTest.event("[DONE]");
+        var captured = new AtomicReference<ClientRequest>();
+        var requestBody = new AtomicReference<String>();
+        var client = WebClient.builder().defaultHeader("satoken", "session-canary")
+                .defaultHeader("X-Service-Signature", "signature-canary").defaultCookie("session", "cookie-canary")
+                .exchangeFunction(incoming -> {
+                    captured.set(incoming);
+                    MockClientHttpRequest outputRequest = new MockClientHttpRequest(incoming.method(), incoming.url());
+                    return incoming.writeTo(outputRequest, ExchangeStrategies.withDefaults())
+                            .then(Mono.defer(() -> outputRequest.getBodyAsString().map(body -> {
+                                requestBody.set(body);
+                                return response(200, "text/event-stream;charset=UTF-8",
+                                        Flux.just(OpenAiSseDecoderTest.buffer(wire)));
+                            })));
+                }).build();
+        var transport = new OpenAiChatTransport(settings, 60, client, new OpenAiSseDecoder(settings));
+        var prepared = new PreparedChatRequest(settings.getModel(), List.of(
+                new PreparedChatRequest.Message("system", "fixed instruction"),
+                new PreparedChatRequest.Message("user", "document-material-canary")), 2048,
+                settings.getOutputTokenField(), true, settings.getMaxRequestBytes(),
+                com.zhishiku.kb.common.domain.dto.conflict.ConflictProtocol.FORMAT_IDENTITY);
+
+        StepVerifier.create(transport.stream(prepared))
+                .expectNext(new ModelEvent.Delta(output), new ModelEvent.FinalUsage(20, 4)).verifyComplete();
+
+        assertThat(captured.get().url().toString()).isEqualTo("https://model.invalid/v1/chat/completions");
+        assertThat(captured.get().headers().getFirst(HttpHeaders.AUTHORIZATION)).isEqualTo("Bearer secret-canary");
+        assertThat(captured.get().headers()).doesNotContainKey("satoken").doesNotContainKey("X-Service-Signature");
+        assertThat(captured.get().cookies()).isEmpty();
+        assertThat(requestBody.get()).contains("document-material-canary")
+                .doesNotContain("session-canary", "signature-canary", "cookie-canary", "secret-canary");
+    }
+
+    @Test
+    void perConflictResponseLimitStopsUpstreamBeforeDecoderReceivesOversizedBuffer() {
+        var prepared = request();
+        when(prepared.formatVersion()).thenReturn(com.zhishiku.kb.common.domain.dto.conflict.ConflictProtocol.FORMAT_IDENTITY);
+        var cancelled = new AtomicInteger();
+        var body = Flux.concat(Flux.just(OpenAiSseDecoderTest.buffer("x".repeat(33))), Flux.<DataBuffer>never())
+                .doOnCancel(cancelled::incrementAndGet);
+        var client = WebClient.builder().exchangeFunction(incoming -> Mono.just(response(200, "text/event-stream", body))).build();
+        var settings = ChatModelPropertiesTest.configured();
+        var transport = new OpenAiChatTransport(settings, 60, client, new OpenAiSseDecoder(settings));
+        StepVerifier.create(transport.stream(prepared).contextWrite(context -> context.put(ConflictAnalysisModel.RESPONSE_LIMIT_KEY, 32)))
+                .expectErrorSatisfies(error -> assertThat(((ChatModelFailure) error).kind()).isEqualTo(ChatModelFailure.Kind.PAYLOAD_LIMIT))
+                .verify();
+        assertThat(cancelled).hasValue(1);
     }
 
     @Test

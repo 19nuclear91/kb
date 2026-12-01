@@ -3,6 +3,7 @@ package com.zhishiku.kb.app.document;
 import com.zhishiku.kb.app.auth.service.PermissionService;
 import com.zhishiku.kb.app.document.mapper.DocumentMapper;
 import com.zhishiku.kb.app.document.service.DocumentVersionAccessService;
+import com.zhishiku.kb.app.support.MapperRowStub;
 import com.zhishiku.kb.common.api.ApiException;
 import com.zhishiku.kb.common.conversation.SourceKey;
 import com.zhishiku.kb.common.review.VersionAccessPurpose;
@@ -10,6 +11,7 @@ import com.zhishiku.kb.common.security.PermissionScope;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -48,5 +50,18 @@ class VersionAccessPurposeTest {
         when(mapper.visibleVersions(any(), any(), any(), eq((short) 2), any())).thenReturn(null, List.of(new SourceKey(10, 21)));
         assertThatThrownBy(() -> service.visible(handle, Set.of(key))).isInstanceOf(ApiException.class);
         assertThatThrownBy(() -> service.visible(handle, Set.of(key))).isInstanceOf(ApiException.class);
+    }
+
+    @Test
+    void conflictSourcePurposeRequiresActualPublishedEvidenceAndExcludesLegacyCompatibility() throws Exception {
+        var configuration = MapperRowStub.configuration("/mapper/DocumentMapper.xml");
+        var parameters = Map.of("sources", List.of(new SourceKey(10, 20)), "spaceIds", List.of(3L),
+                "principalKeys", List.of("1:7"), "clearance", (short) 2,
+                "purpose", VersionAccessPurpose.CONFLICT_SOURCE);
+        String sql = configuration.getMappedStatement("com.zhishiku.kb.app.document.mapper.DocumentMapper.visibleVersions")
+                .getBoundSql(parameters).getSql();
+
+        assertThat(sql).contains("v.publication_evidence IN ('PUBLISHED', 'OBSERVED_CURRENT')")
+                .doesNotContain("LEGACY_COMPAT");
     }
 }
