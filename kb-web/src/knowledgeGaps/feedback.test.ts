@@ -23,7 +23,7 @@ import { openTurn } from '../stream';
 beforeEach(() => { vi.mocked(openTurn).mockReset(); });
 afterEach(() => { Reflect.deleteProperty(document, 'visibilityState'); });
 const raw = (value: unknown) => new Response(encodeJson(value), { headers: { 'Content-Type': 'application/json' } });
-const meta = { id: '1', title: '本人私有会话', createdAt: '2026-11-14T00:00:00Z', lastTurnSeq: 1n, activeTurnId: null };
+const meta = { id: '1', title: '本人私有会话', createdAt: '2026-11-14T00:00:00Z', lastTurnSeq: 1n, activeTurnId: null, kind: 'CHAT' as const };
 async function connect(next: (path: string, options: RequestInit) => Response | Promise<Response>) {
   const value = await ready(next); context.session = value.session; context.state = value.session.getSnapshot();
   value.session.subscribe(() => { context.state = value.session.getSnapshot(); });

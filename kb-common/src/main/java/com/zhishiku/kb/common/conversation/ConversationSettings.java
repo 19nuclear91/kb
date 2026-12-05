@@ -1,5 +1,6 @@
 package com.zhishiku.kb.common.conversation;
 
+import com.zhishiku.kb.common.config.TopicSettings;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -13,6 +14,7 @@ import java.util.Locale;
 @Setter
 public class ConversationSettings {
     private boolean enabled;
+    private TopicSettings topic = new TopicSettings();
     private String secret;
     private long signatureWindowSeconds = 60;
     private long nonceTtlSeconds = 180;
@@ -33,7 +35,13 @@ public class ConversationSettings {
     private long cleanupTimeoutMs = 5000;
 
     public void validate(boolean production) {
-        if (!enabled) return;
+        if (topic == null) {
+            throw new IllegalArgumentException("专题配置缺失");
+        }
+        topic.validate(enabled);
+        if (!enabled) {
+            return;
+        }
         if (secret == null || secret.getBytes(StandardCharsets.UTF_8).length < 32
                 || (production && (secret.toLowerCase(Locale.ROOT).contains("dev")
                 || secret.toLowerCase(Locale.ROOT).contains("example")))) {

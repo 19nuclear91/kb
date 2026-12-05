@@ -35,7 +35,8 @@ class ConversationControllerTest {
         var mvc = MockMvcBuilders.standaloneSetup(new ConversationController(service, execution))
                 .setControllerAdvice(new GlobalExceptionHandler()).addFilters(new ConversationPrivacyFilter())
                 .setMessageConverters(new MappingJackson2HttpMessageConverter(new ObjectMapper().findAndRegisterModules())).build();
-        var view = new ConversationView(9, "新会话", Instant.EPOCH, Instant.EPOCH, 0, null);
+        var view = new ConversationView(9, "新会话", Instant.EPOCH, Instant.EPOCH, 0, null,
+                com.zhishiku.kb.common.enums.topic.ConversationKind.CHAT);
         when(service.create(1, null, "r", null)).thenReturn(new CreationResult(view, false), new CreationResult(view,
                 true));
         when(service.create(1, "other", "r", null)).thenThrow(ApiException.conflict("safe"));

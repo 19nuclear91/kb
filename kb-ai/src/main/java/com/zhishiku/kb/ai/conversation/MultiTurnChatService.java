@@ -14,6 +14,11 @@ import com.zhishiku.kb.ai.auth.OutputRevokedException;
 import com.zhishiku.kb.ai.evaluation.CaptureRegistry;
 import com.zhishiku.kb.ai.evaluation.CaptureSession;
 import com.zhishiku.kb.ai.model.OpenAiMultiTurnModel;
+import com.zhishiku.kb.ai.service.topic.TopicRetrievalClient;
+import com.zhishiku.kb.ai.service.topic.TopicContextChangedException;
+import com.zhishiku.kb.common.domain.dto.topic.TopicProtocol;
+import com.zhishiku.kb.common.enums.topic.ConversationKind;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
@@ -31,6 +36,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -47,27 +53,24 @@ public class MultiTurnChatService {
     private final ConversationProperties properties;
     private final AiProperties ai;
     private final ObjectProvider<MultiTurnModel> models;
+    private final TopicRetrievalClient topicRetrieval;
     private com.zhishiku.kb.ai.observation.AiObservationClient observation;
     private StreamTelemetry telemetry = StreamTelemetry.NOOP;
     private OutputPermitService permits;
     private CaptureRegistry evaluation;
 
-    @org.springframework.beans.factory.annotation.Autowired
     public void setEvaluation(CaptureRegistry evaluation) {
         this.evaluation = evaluation;
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     public void setOutputPermits(OutputPermitService permits) {
         this.permits = permits;
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     public void setTelemetry(StreamTelemetry telemetry) {
         this.telemetry = telemetry;
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     public void setObservation(com.zhishiku.kb.ai.observation.AiObservationClient observation) {
         this.observation = observation;
     }
@@ -75,6 +78,21 @@ public class MultiTurnChatService {
     public MultiTurnChatService(ConversationAppClient app, RetrievalClient retrieval, ChatQuotaAuditService quota,
                                 ConversationSettlementService settlement, ConversationProperties properties,
                                 AiProperties ai, ObjectProvider<MultiTurnModel> models) {
+        this(app, retrieval, quota, settlement, properties, ai, models, null, null, StreamTelemetry.NOOP, null, null);
+    }
+
+    public MultiTurnChatService(ConversationAppClient app, RetrievalClient retrieval, ChatQuotaAuditService quota,
+                                ConversationSettlementService settlement, ConversationProperties properties,
+                                AiProperties ai, ObjectProvider<MultiTurnModel> models, TopicRetrievalClient topicRetrieval) {
+        this(app, retrieval, quota, settlement, properties, ai, models, topicRetrieval, null, StreamTelemetry.NOOP, null, null);
+    }
+
+    @Autowired
+    public MultiTurnChatService(ConversationAppClient app, RetrievalClient retrieval, ChatQuotaAuditService quota,
+                                ConversationSettlementService settlement, ConversationProperties properties,
+                                AiProperties ai, ObjectProvider<MultiTurnModel> models, TopicRetrievalClient topicRetrieval,
+                                com.zhishiku.kb.ai.observation.AiObservationClient observation, StreamTelemetry telemetry,
+                                OutputPermitService permits, CaptureRegistry evaluation) {
         this.app = app;
         this.retrieval = retrieval;
         this.quota = quota;
@@ -82,6 +100,11 @@ public class MultiTurnChatService {
         this.properties = properties;
         this.ai = ai;
         this.models = models;
+        this.topicRetrieval = topicRetrieval;
+        this.observation = observation;
+        this.telemetry = telemetry;
+        this.permits = permits;
+        this.evaluation = evaluation;
     }
 
     /**
@@ -130,16 +153,29 @@ public class MultiTurnChatService {
     }
 
     public Mono<Prepared> prepare(long id, String question, String request, long expected, String token) {
+        return prepare(id, question, request, expected, token, null);
+    }
+
+    public Mono<Prepared> prepare(long id, String question, String request, long expected, String token, String topicVersion) {
         var state = new Prepared(question, token);
         return app.check(id, question, request, expected, token).flatMap(check -> {
+                    validateKind(check, id);
                     if (check.replayed()) {
                         state.result = check;
                         return Mono.just(state);
+                    }
+                    if (check.kind() == ConversationKind.TOPIC && (!"1".equals(topicVersion) || !properties.getTopic().isEnabled()
+                            || topicRetrieval == null)) {
+                        return Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "专题协议或生成能力暂不可用"));
                     }
                     state.model = models.getIfAvailable();
                     new ConversationBudget(properties).ready(state.model);
                     return app.begin(id, question, request, expected, token).flatMap(begin -> {
                         state.result = begin;
+                        validateKind(begin, id);
+                        if (begin.kind() != check.kind() || !Objects.equals(begin.scopeDigest(), check.scopeDigest())) {
+                            return Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "会话协议暂不可用"));
+                        }
                         if (begin.replayed()) {
                             return Mono.just(state);
                         }
@@ -184,8 +220,8 @@ public class MultiTurnChatService {
     private Flux<ServerSentEvent<Object>> streamOnce(Prepared state) {
             var key = state.result.execution();
             var budget = new ConversationBudget(properties);
-            Flux<ServerSentEvent<Object>> body = app.prepare(key.conversationId(), state.token)
-                    .flatMap(history -> retrieval.retrieve(budget.query(history, state.question), state.token)
+            Flux<ServerSentEvent<Object>> body = app.prepare(key, state.result.kind(), state.result.scopeDigest(), state.token)
+                    .flatMap(history -> retrieve(state, budget, history)
                             .switchIfEmpty(Mono.error(new RetrievalFailure(RetrievalFailure.Kind.PROTOCOL))).map(materials -> {
                         var versioned =
                                 materials.stream().filter(c -> c.versionId() != null && c.versionId() > 0).toList();
@@ -197,8 +233,11 @@ public class MultiTurnChatService {
                     })).flatMapMany(plan -> {
                         boolean noResults = plan.input() == null || plan.input().materials().isEmpty();
                         List<RetrievalClient.Citation> materials = noResults ? List.of() : plan.input().materials();
-                        return app.seal(key, noResults ? "NO_RESULTS" : "MODEL", noResults ? List.of() :
-                                        plan.history(), materials, state.token)
+                        Mono<Void> seal = state.result.kind() == ConversationKind.TOPIC
+                                ? app.seal(key, noResults ? "NO_RESULTS" : "MODEL", noResults ? List.of() : plan.history(),
+                                materials, state.token, state.result.scopeDigest())
+                                : app.seal(key, noResults ? "NO_RESULTS" : "MODEL", noResults ? List.of() : plan.history(), materials, state.token);
+                        return seal
                                 .doOnSuccess(ignored -> {
                                     if (state.capture != null) {
                                         state.capture.sealed(noResults, materials, state.model instanceof OpenAiMultiTurnModel);
@@ -431,6 +470,9 @@ public class MultiTurnChatService {
         if (error instanceof OutputRevokedException stopped) {
             data.put("code", stopped.code());
             data.put("message", stopped.getMessage());
+        } else if (error instanceof TopicContextChangedException) {
+            data.put("code", TopicContextChangedException.CODE);
+            data.put("message", TopicContextChangedException.MESSAGE);
         } else if (error instanceof RetrievalFailure) {
             data.put("code", RetrievalFailure.CODE);
         } else if (error instanceof InputBudgetExceededException) {
@@ -438,6 +480,28 @@ public class MultiTurnChatService {
             data.put("message", InputBudgetExceededException.MESSAGE);
         }
         return data;
+    }
+
+    private Mono<List<RetrievalClient.Citation>> retrieve(Prepared state, ConversationBudget budget, List<HistoryTurn> history) {
+        if (state.result.kind() == ConversationKind.TOPIC) {
+            return topicRetrieval.retrieve(state.result.execution(), state.result.scopeDigest(),
+                    budget.queryHistoryIds(history, state.question), state.token);
+        }
+        if (state.result.kind() != ConversationKind.CHAT) {
+            return Mono.error(new RetrievalFailure(RetrievalFailure.Kind.PROTOCOL));
+        }
+        return retrieval.retrieve(budget.query(history, state.question), state.token);
+    }
+
+    private static void validateKind(BeginResult result, long conversationId) {
+        try {
+            if (result == null || result.conversationId() != conversationId) {
+                throw new IllegalArgumentException();
+            }
+            TopicProtocol.identity(TopicProtocol.VERSION, result.kind(), result.conversationId(), result.scopeDigest());
+        } catch (IllegalArgumentException invalid) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "会话协议暂不可用");
+        }
     }
 
     private static ResponseStatusException preflightError(Throwable error) {

@@ -13,7 +13,7 @@ import { openTurn } from './stream';
 import AssistantPage from './pages/AssistantPage.vue';
 import AssistantWorkspace from './assistant/AssistantWorkspace.vue';
 import ConversationPanel from './assistant/ConversationPanel.vue';
-const meta = { id: '1', title: '目标会话', createdAt: '2026-01-02', lastTurnSeq: 0n, activeTurnId: null };
+const meta = { id: '1', title: '目标会话', createdAt: '2026-01-02', lastTurnSeq: 0n, activeTurnId: null, kind: 'CHAT' as const };
 beforeEach(() => {
   context.state = { phase: 'ready', me, epoch: 1 };
   context.session = { json: vi.fn(async (path: string) => path.includes('/turns/') ? turn : path.includes('/turns?') ? { items: [], nextCursor: null } : meta),

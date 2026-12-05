@@ -19,6 +19,7 @@ export const routes = {
   knowledgeGapDetail: ['src/pages/KnowledgeGapDetailPage.vue'], knowledgeGapFeedback: ['src/knowledgeGaps/GapFeedbackDialog.vue'],
   knowledgeGapQueue: ['src/admin/KnowledgeGapQueuePage.vue'], knowledgeGapReception: ['src/admin/KnowledgeGapReceptionPage.vue'],
   assistant: ['src/pages/AssistantPage.vue'], lifecycle: ['src/admin/lifecycle/LifecyclePage.vue'],
+  topicCreate: ['src/assistant/topic/TopicCreateDialog.vue'], topicScope: ['src/assistant/topic/TopicScope.vue'],
   users: ['src/admin/UsersPage.vue'], departments: ['src/admin/DepartmentsPage.vue'],
   roles: ['src/admin/RolesPage.vue'], spaces: ['src/admin/SpacesPage.vue'],
   spaceDetail: ['src/admin/SpaceDetailPage.vue'], adminDocuments: ['src/admin/DocumentsIndexPage.vue'],
@@ -128,6 +129,12 @@ export function checkIsolation(report) {
   }
   if ([...entry, ...login, ...list].some(id => id.startsWith('src/knowledgeConflicts/') && id !== 'src/knowledgeConflicts/routes.ts')) {
     fail('入口、登录或文档列表提前包含冲突检查业务实现');
+  }
+  if ([...entry, ...login, ...list].some(id => id.startsWith('src/assistant/topic/'))) {
+    fail('入口、登录或文档列表提前包含专题业务实现');
+  }
+  if (report.scenarios.assistant && [...modules('assistant')].some(id => id === 'src/assistant/topic/TopicCreateDialog.vue')) {
+    fail('助手静态依赖提前包含专题创建表单');
   }
   if ([...entry, ...login, ...list].some(id => id.startsWith('src/answerCards/') && id !== 'src/answerCards/routes.ts')) {
     fail('入口、登录或文档列表提前包含标准答案业务实现');

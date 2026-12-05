@@ -155,7 +155,7 @@ class MultiTurnChatServiceTest {
     }
 
     MultiTurnChatServiceTest() {
-        when(app.check(anyLong(), anyString(), anyString(), anyLong(), anyString())).thenReturn(Mono.just(new BeginResult(0, null, 0, null, false, null)));
+        when(app.check(anyLong(), anyString(), anyString(), anyLong(), anyString())).thenReturn(Mono.just(new BeginResult(9, null, 0, null, false, null)));
         when(app.begin(anyLong(), anyString(), anyString(), anyLong(), anyString())).thenReturn(Mono.just(begin));
         when(quota.acquire(anyString(), anyInt())).thenReturn(Mono.just(lease));
         when(lease.userId()).thenReturn(1L);
@@ -165,7 +165,7 @@ class MultiTurnChatServiceTest {
         when(lease.reservedTokens()).thenReturn(12000L);
         when(lease.renewAsync()).thenReturn(Mono.empty());
         when(app.reserve(any(), anyLong(), anyString(), anyString(), anyLong())).thenReturn(Mono.empty());
-        when(app.prepare(9, "token")).thenReturn(Mono.just(List.of()));
+        when(app.prepare(key, com.zhishiku.kb.common.enums.topic.ConversationKind.CHAT, null, "token")).thenReturn(Mono.just(List.of()));
         when(retrieval.retrieve(anyString(), anyString())).thenReturn(Mono.just(List.of(new RetrievalClient.Citation(1, "title", null, 3, "材料", 2L, 1, 0, null, null, null, null, null, null, null, false))));
         when(app.seal(any(), anyString(), any(), any(), anyString())).thenAnswer(call -> Mono.fromRunnable(() -> order.add("seal")));
         when(app.dispatch(any())).thenAnswer(call -> Mono.fromRunnable(() -> {
@@ -432,7 +432,7 @@ class MultiTurnChatServiceTest {
         assertThat(service.prepare(9, "问题", "r", 0, "token").block().result().replayed()).isTrue();
         verify(quota, never()).acquire(anyString(), anyInt());
         verify(app, never()).begin(anyLong(), anyString(), anyString(), anyLong(), anyString());
-        when(app.check(anyLong(), anyString(), anyString(), anyLong(), anyString())).thenReturn(Mono.just(new BeginResult(0, null, 0, null, false, null)));
+        when(app.check(anyLong(), anyString(), anyString(), anyLong(), anyString())).thenReturn(Mono.just(new BeginResult(9, null, 0, null, false, null)));
         StepVerifier.create(service.prepare(9, "问题", "new", 0, "token")).expectErrorMatches(e -> e instanceof ResponseStatusException s && s.getStatusCode().value() == 503).verify();
     }
 

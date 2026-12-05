@@ -46,6 +46,9 @@ kb:
       sampling-probability: ${KB_TELEMETRY_SAMPLING_PROBABILITY:1.0}
   conversation:
     enabled: ${KB_CONVERSATION_ENABLED:false}
+    # 开关只限制专题新生成，既有状态核对和结算继续可用。
+    topic:
+      enabled: ${KB_CONVERSATION_TOPIC_ENABLED:false}
     secret: ${KB_CONVERSATION_SECRET:}
   ai:
     # 语料的唯一来源。指向 kb-app，而非直连数据库。

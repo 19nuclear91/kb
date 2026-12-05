@@ -7,6 +7,10 @@ import com.zhishiku.kb.ai.chat.RetrievalClient;
 import com.zhishiku.kb.ai.conversation.config.ConversationProperties;
 import com.zhishiku.kb.common.conversation.RequestSignature;
 import com.zhishiku.kb.common.security.AccountRevokedException;
+import com.zhishiku.kb.ai.config.TopicProtocolJson;
+import com.zhishiku.kb.ai.service.topic.TopicContextChangedException;
+import com.zhishiku.kb.common.domain.dto.topic.TopicProtocol;
+import com.zhishiku.kb.common.enums.topic.ConversationKind;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -21,6 +25,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * 无数据库的签名客户端；固定写入可以重试，begin 不自动重试。
@@ -31,6 +36,7 @@ public class ConversationAppClient {
     private final WebClient client;
     private final ConversationProperties properties;
     private final ObjectMapper json;
+    private static final ObjectMapper PROTOCOL = TopicProtocolJson.mapper();
 
     public ConversationAppClient(WebClient.Builder builder, AiProperties ai, ConversationProperties properties,
                                  ObjectMapper json) {
@@ -41,26 +47,42 @@ public class ConversationAppClient {
     }
 
     public Mono<BeginResult> check(long id, String question, String request, long expected, String token) {
-        return call("check", beginInput(id, question, request, expected), token, false).map(value -> convert(value,
-                BeginResult.class));
+        return call("check-v2", beginInput(id, question, request, expected), token, false)
+                .map(value -> beginResponse(value, id, false));
     }
 
     public Mono<BeginResult> begin(long id, String question, String request, long expected, String token) {
-        return call("begin", beginInput(id, question, request, expected), token, false).map(value -> convert(value,
-                BeginResult.class));
+        return call("begin-v2", beginInput(id, question, request, expected), token, false)
+                .map(value -> beginResponse(value, id, true));
     }
 
-    public Mono<List<HistoryTurn>> prepare(long id, String token) {
-        return call("prepare", Map.of("conversationId", id), token, false)
-                .map(value -> json.convertValue(value, json.getTypeFactory().constructCollectionType(List.class,
-                        HistoryTurn.class)));
+    public Mono<List<HistoryTurn>> prepare(ExecutionKey key, ConversationKind kind, String digest, String token) {
+        return call("prepare-v2", Map.of("execution", key), token, false).map(value -> {
+            var prepared = protocol(value, TopicProtocol.Prepared.class);
+            if (prepared.conversationId() != key.conversationId() || !prepared.turnId().equals(key.turnId())
+                    || prepared.kind() != kind || !Objects.equals(prepared.scopeDigest(), digest)) {
+                throw unavailable();
+            }
+            return prepared.history().stream().map(history -> new HistoryTurn(history.id(), history.turnSeq(), history.question(),
+                    history.answer(), history.sources())).toList();
+        });
     }
 
     public Mono<Void> seal(ExecutionKey key, String kind, List<HistoryTurn> parents,
                            List<RetrievalClient.Citation> citations, String token) {
-        return call("seal", Map.of("execution", key, "kind", kind, "parents",
-                parents.stream().map(HistoryTurn::id).toList(),
-                "citations", citations.stream().map(ConversationAppClient::citation).toList()), token, true).then();
+        return seal(key, kind, parents, citations, token, null);
+    }
+
+    public Mono<Void> seal(ExecutionKey key, String kind, List<HistoryTurn> parents,
+                           List<RetrievalClient.Citation> citations, String token, String digest) {
+        var body = new LinkedHashMap<String, Object>();
+        body.put("execution", key);
+        body.put("kind", kind);
+        body.put("parents", parents.stream().map(HistoryTurn::id).toList());
+        body.put("citations", citations.stream().map(ConversationAppClient::citation).toList());
+        body.put("scopeDigest", digest);
+        return call("seal-v2", body, token, true).flatMap(value -> value.path("accepted").isBoolean()
+                && value.path("accepted").booleanValue() ? Mono.empty() : Mono.error(unavailable()));
     }
 
     public Mono<Long> append(ExecutionKey key, long sequence, String text) {
@@ -131,15 +153,22 @@ public class ConversationAppClient {
                 h.set("X-Service-Signature", headers.signature());
                 if (token != null) h.set("satoken", token);
             }).bodyValue(body).exchangeToMono(response -> {
-                if (response.statusCode().isError()) {
+                if (response.statusCode().value() != 200) {
                     int status = response.statusCode().value();
                     RuntimeException rejected = AccountRevokedException.confirmed(status,
                             response.headers().header(AccountRevokedException.HEADER))
                             ? new AccountRevokedException(status)
-                            : new ResponseStatusException(response.statusCode(), "会话请求未被接受");
+                             : status == 409 && response.headers().header(TopicProtocol.ERROR_HEADER).equals(List.of(TopicProtocol.CONTEXT_CHANGED))
+                             ? new TopicContextChangedException() : new ResponseStatusException(response.statusCode(), "会话请求未被接受");
                     return response.releaseBody().then(Mono.error(rejected));
                 }
-                return response.bodyToMono(JsonNode.class).switchIfEmpty(Mono.error(unavailable()));
+                return response.bodyToMono(byte[].class).map(bytes -> {
+                    try {
+                        return PROTOCOL.readTree(bytes);
+                    } catch (Exception invalid) {
+                        throw unavailable();
+                    }
+                }).switchIfEmpty(Mono.error(unavailable()));
             }).timeout(Duration.ofSeconds(5)).onErrorMap(error -> error instanceof ResponseStatusException
                     || error instanceof AccountRevokedException ? error : unavailable());
         });
@@ -152,6 +181,28 @@ public class ConversationAppClient {
         try {
             return json.convertValue(value, type);
         } catch (RuntimeException error) {
+            throw unavailable();
+        }
+    }
+
+    private BeginResult beginResponse(JsonNode value, long id, boolean accepted) {
+        var state = protocol(value, TopicProtocol.State.class);
+        if (state.conversationId() != id || (accepted && state.turn() == null)
+                || (!accepted && state.turn() != null && !state.turn().replayed())) {
+            throw unavailable();
+        }
+        var turn = state.turn();
+        var key = turn == null ? null : turn.execution();
+        return new BeginResult(id, turn == null ? null : turn.turnId(), turn == null ? 0 : turn.turnSeq(),
+                turn == null ? null : turn.status(), turn != null && turn.replayed(), key == null ? null
+                : new ExecutionKey(key.conversationId(), key.turnId(), key.ownerUserId(), key.executionEpoch(), key.authEpoch(), key.ticket()),
+                state.kind(), state.scopeDigest());
+    }
+
+    private <T> T protocol(JsonNode value, Class<T> type) {
+        try {
+            return PROTOCOL.treeToValue(value, type);
+        } catch (Exception invalid) {
             throw unavailable();
         }
     }

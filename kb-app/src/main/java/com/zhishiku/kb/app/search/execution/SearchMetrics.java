@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit;
 @Component
 public class SearchMetrics {
     public enum Operation {
-        SEARCH, CATEGORIES, TAGS
+        SEARCH, CATEGORIES, TAGS, TOPIC_CANDIDATES
     }
 
     public enum Outcome {

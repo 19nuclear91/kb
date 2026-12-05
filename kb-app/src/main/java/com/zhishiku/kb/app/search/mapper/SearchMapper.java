@@ -2,6 +2,7 @@ package com.zhishiku.kb.app.search.mapper;
 
 import com.zhishiku.kb.app.search.model.ChunkHit;
 import com.zhishiku.kb.app.search.model.SearchFilters;
+import com.zhishiku.kb.app.domain.dto.topic.TopicSearchScope;
 import com.zhishiku.kb.app.document.metadata.model.DocumentFileTypes;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -56,5 +57,28 @@ public interface SearchMapper {
                                 @Param("candidates") int candidates,
                                 @Param("profileId") String profileId,
                                 @Param("filters") SearchFilters filters,
-                                @Param("fileTypeRules") List<DocumentFileTypes.Rule> fileTypeRules);
+                                 @Param("fileTypeRules") List<DocumentFileTypes.Rule> fileTypeRules);
+
+    List<ChunkHit> topicSearch(
+            @Param("queryText")
+            String queryText,
+            @Param("queryVector")
+            String queryVector,
+            @Param("spaceIds")
+            List<Long> spaceIds,
+            @Param("principalKeys")
+            List<String> principalKeys,
+            @Param("clearance")
+            short clearance,
+            @Param("candidates")
+            int candidates,
+            @Param("profileId")
+            String profileId,
+            @Param("filters")
+            SearchFilters filters,
+            @Param("fileTypeRules")
+            List<DocumentFileTypes.Rule> fileTypeRules,
+            @Param("topic")
+            TopicSearchScope topic
+    );
 }

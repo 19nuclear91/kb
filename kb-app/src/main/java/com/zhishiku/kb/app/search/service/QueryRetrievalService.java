@@ -9,6 +9,7 @@ import com.zhishiku.kb.app.search.execution.SearchTransaction;
 import com.zhishiku.kb.app.search.mapper.SearchMapper;
 import com.zhishiku.kb.app.search.model.ChunkHit;
 import com.zhishiku.kb.app.search.model.SearchFilters;
+import com.zhishiku.kb.app.domain.dto.topic.TopicSearchScope;
 import com.zhishiku.kb.common.embedding.EmbeddingMath;
 import com.zhishiku.kb.common.embedding.PreparedEmbeddingQuery;
 import com.zhishiku.kb.common.security.PermissionScope;
@@ -37,6 +38,19 @@ public class QueryRetrievalService {
 
     public List<ChunkHit> retrieve(String text, PreparedEmbeddingQuery query, PermissionScope scope, int candidates,
                                     SearchFilters filters) {
+        return retrieve(text, query, scope, candidates, filters, null);
+    }
+
+    public List<ChunkHit> retrieveTopic(String text, PreparedEmbeddingQuery query, PermissionScope scope, int candidates,
+                                      TopicSearchScope topic) {
+        if (topic == null) {
+            throw new IllegalArgumentException("专题范围缺失");
+        }
+        return retrieve(text, query, scope, candidates, SearchFilters.empty(), topic);
+    }
+
+    private List<ChunkHit> retrieve(String text, PreparedEmbeddingQuery query, PermissionScope scope, int candidates,
+                                   SearchFilters filters, TopicSearchScope topic) {
         return transaction.execute(() -> {
             var current = control.lockShared();
             boolean useVector = query != null && query.matches(current);
@@ -45,6 +59,10 @@ public class QueryRetrievalService {
             }
             String vector = useVector ? EmbeddingMath.toPgVector(query.result().vector(0)) : null;
             String profileId = useVector ? query.result().profileId() : null;
+            if (topic != null) {
+                return List.copyOf(mapper.topicSearch(text, vector, scope.visibleSpaceIdList(), List.of(scope.principalKeys()),
+                        scope.clearanceLevel(), candidates, profileId, filters, DocumentFileTypes.RULES, topic));
+            }
             return List.copyOf(filters.restricted()
                     ? mapper.filteredSearch(text, vector, scope.visibleSpaceIdList(), List.of(scope.principalKeys()),
                             scope.clearanceLevel(), candidates, profileId, filters, DocumentFileTypes.RULES)

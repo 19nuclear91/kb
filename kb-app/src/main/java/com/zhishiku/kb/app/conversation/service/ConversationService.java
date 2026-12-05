@@ -18,6 +18,9 @@ import com.zhishiku.kb.common.api.ApiException;
 import com.zhishiku.kb.common.conversation.RequestSignature;
 import com.zhishiku.kb.common.conversation.SourceDeclaration;
 import com.zhishiku.kb.common.conversation.SourceKey;
+import com.zhishiku.kb.common.enums.topic.ConversationKind;
+import com.zhishiku.kb.app.enums.topic.TopicError;
+import com.zhishiku.kb.app.service.topic.TopicFailure;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
@@ -150,14 +153,14 @@ public class ConversationService {
 
     public List<TurnView> prepare(long user, long id) {
         var handle = identity.require(user);
-        owned(user, id, false);
+        requireChat(owned(user, id, false));
         return project(handle, mapper.history(id, properties.getHistoryPairs())).stream()
                 .filter(v -> "COMPLETED".equals(v.status()) && "VISIBLE".equals(v.visibility())).toList();
     }
 
     public List<Map<String, Object>> prepareContext(long user, long id) {
         var handle = identity.require(user);
-        owned(user, id, false);
+        requireChat(owned(user, id, false));
         var rows = mapper.history(id, properties.getHistoryPairs());
         var dependencies = visibleDependencies(handle, rows);
         return rows.stream().filter(row -> "COMPLETED".equals(row.getStatus())
@@ -266,8 +269,17 @@ public class ConversationService {
     }
 
     public static ConversationView view(ConversationRow r) {
+        if (r.getKind() == null) {
+            throw new TopicFailure(TopicError.PROTOCOL_UNSUPPORTED);
+        }
         return new ConversationView(r.getId(), r.getTitle(), r.getCreatedAt(), r.getUpdatedAt(), r.getLastTurnSeq(),
-                r.getActiveTurnId());
+                r.getActiveTurnId(), r.getKind());
+    }
+
+    public static void requireChat(ConversationRow row) {
+        if (row.getKind() != ConversationKind.CHAT) {
+            throw new TopicFailure(TopicError.PROTOCOL_UNSUPPORTED);
+        }
     }
 
     public static CitationView citation(CitationRow r) {

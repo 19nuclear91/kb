@@ -8,9 +8,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhishiku.kb.app.auth.service.ConversationSessionService;
 import com.zhishiku.kb.app.conversation.model.CitationView;
 import com.zhishiku.kb.app.conversation.model.ExecutionKey;
+import com.zhishiku.kb.app.config.TopicProtocolJson;
+import com.zhishiku.kb.app.search.service.SearchService;
 import com.zhishiku.kb.common.conversation.RequestSignature;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.ArrayList;
 import java.util.Map;
@@ -28,17 +31,26 @@ public class InternalConversationService {
     private final ConversationService conversations;
     private final TurnExecutionService execution;
     private final ObjectMapper json;
+    private final SearchService search;
 
+    @Autowired
     public InternalConversationService(InternalRequestAuthenticator authentication, ConversationSessionService sessions,
-                                       ConversationService conversations, TurnExecutionService execution,
-                                       ObjectMapper json) {
+                                        ConversationService conversations, TurnExecutionService execution,
+                                        ObjectMapper json, SearchService search) {
         this.authentication = authentication;
         this.sessions = sessions;
         this.conversations = conversations;
         this.execution = execution;
-        this.json = json.copy().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+        this.json = TopicProtocolJson.mapper();
+        this.search = search;
         this.json.getFactory().setStreamReadConstraints(StreamReadConstraints.builder()
                 .maxNestingDepth(16).maxStringLength(64000).maxNumberLength(20).build());
+    }
+
+    public InternalConversationService(InternalRequestAuthenticator authentication, ConversationSessionService sessions,
+                                        ConversationService conversations, TurnExecutionService execution,
+                                        ObjectMapper json) {
+        this(authentication, sessions, conversations, execution, json, null);
     }
 
     public Object invoke(String operation, String method, String path, byte[] body, String token,
@@ -58,13 +70,19 @@ public class InternalConversationService {
                 yield Map.of("accepted", execution.ackSettlement(convert(input.get("turnId"), UUID.class), text(input
                         , "intentDigest")));
             }
-            case "check", "begin" -> {
+            case "check", "begin", "check-v2", "begin-v2" -> {
                 fields(input, Set.of("conversationId", "question", "requestId", "expectedLastTurnSeq"));
                 var session = sessions.session(token);
                 long user = session.userId();
                 long id = number(input, "conversationId");
                 String question = text(input, "question"), request = text(input, "requestId");
                 long expected = number(input, "expectedLastTurnSeq");
+                if ("check-v2".equals(operation)) {
+                    yield execution.checkV2(user, id, question, request, expected);
+                }
+                if ("begin-v2".equals(operation)) {
+                    yield execution.beginV2(user, session.authEpoch(), id, question, request, expected);
+                }
                 var result = "begin".equals(operation) ? execution.begin(user, session.authEpoch(), id, question, request, expected) :
                         execution.check(user, id, question, request, expected);
                 yield result == null ? Map.of("replayed", false) : result;
@@ -73,8 +91,34 @@ public class InternalConversationService {
                 fields(input, Set.of("conversationId"));
                 yield conversations.prepareContext(sessions.user(token), number(input, "conversationId"));
             }
-            case "seal" -> {
-                fields(input, Set.of("execution", "kind", "parents", "citations"));
+            case "prepare-v2" -> {
+                fields(input, Set.of("execution"));
+                var session = sessions.session(token);
+                var key = key(input);
+                sessionKey(session.userId(), session.authEpoch(), key);
+                yield execution.prepareV2(session.userId(), key);
+            }
+            case "retrieve-topic-v1" -> {
+                fields(input, Set.of("execution", "scopeDigest", "historyIds", "candidates", "topK"));
+                var session = sessions.session(token);
+                var key = key(input);
+                sessionKey(session.userId(), session.authEpoch(), key);
+                if (search == null || !input.path("historyIds").isArray() || input.path("historyIds").size() > 2) {
+                    throw ConversationService.invalid();
+                }
+                var history = new ArrayList<UUID>();
+                for (var value : input.path("historyIds")) {
+                    history.add(convert(value, UUID.class));
+                }
+                String digest = text(input, "scopeDigest");
+                int candidates = boundedCount(input, "candidates"), topK = boundedCount(input, "topK");
+                yield search.topicResponse(session.userId(), () -> execution.topicQuery(session.userId(), key, digest,
+                        history, candidates, topK));
+            }
+            case "seal", "seal-v2" -> {
+                boolean versioned = "seal-v2".equals(operation);
+                fields(input, versioned ? Set.of("execution", "kind", "parents", "citations", "scopeDigest")
+                        : Set.of("execution", "kind", "parents", "citations"));
                 var parents = new ArrayList<UUID>();
                 var citations = new ArrayList<CitationView>();
                 if (!input.path("parents").isArray() || input.path("parents").size() > 32
@@ -82,7 +126,18 @@ public class InternalConversationService {
                     throw ConversationService.invalid();
                 for (var value : input.path("parents")) parents.add(convert(value, UUID.class));
                 for (var value : input.path("citations")) citations.add(convert(value, CitationView.class));
-                execution.seal(sessions.user(token), key(input), text(input, "kind"), parents, citations);
+                if (versioned) {
+                    if (!input.has("scopeDigest")) {
+                        throw ConversationService.invalid();
+                    }
+                    var session = sessions.session(token);
+                    var key = key(input);
+                    sessionKey(session.userId(), session.authEpoch(), key);
+                    execution.sealV2(session.userId(), key, text(input, "kind"), parents, citations,
+                            input.get("scopeDigest").isNull() ? null : text(input, "scopeDigest"));
+                } else {
+                    execution.seal(sessions.user(token), key(input), text(input, "kind"), parents, citations);
+                }
                 yield Map.of("accepted", true);
             }
             case "append" -> {
@@ -155,6 +210,20 @@ public class InternalConversationService {
 
     private static Long nullableLong(JsonNode input, String key) {
         return input.path(key).isMissingNode() || input.path(key).isNull() ? null : number(input, key);
+    }
+
+    private static int boundedCount(JsonNode input, String name) {
+        long value = number(input, name);
+        if (value < 1 || value > 200) {
+            throw ConversationService.invalid();
+        }
+        return (int) value;
+    }
+
+    private static void sessionKey(long user, long authEpoch, ExecutionKey key) {
+        if (user != key.ownerUserId() || authEpoch != key.authEpoch()) {
+            throw ConversationService.missing();
+        }
     }
 }
 

@@ -62,7 +62,7 @@ class InboundHeaderSanitizeFilterTest {
     }
 
     @Test
-    void controlledGatewayLogContainsPathButNeverQueryString() {
+    void controlledGatewayLogUsesFixedSearchCategoryWithoutQueryString() {
         String canary = "QUERY_CANARY_938";
         MockServerHttpRequest request = MockServerHttpRequest.post("/api/search?q=" + canary)
                 .header("X-User-Id", canary).build();
@@ -75,7 +75,7 @@ class InboundHeaderSanitizeFilterTest {
                     next -> Mono.empty()).block();
             assertThat(captured.list).hasSize(1);
             assertThat(captured.list.getFirst().getFormattedMessage())
-                    .contains("path=/api/search").doesNotContain(canary, "?q=");
+                    .contains("category=SEARCH").doesNotContain(canary, "?q=", "path=");
             assertThat(captured.list.getFirst().getThrowableProxy()).isNull();
         } finally {
             logger.detachAppender(captured);

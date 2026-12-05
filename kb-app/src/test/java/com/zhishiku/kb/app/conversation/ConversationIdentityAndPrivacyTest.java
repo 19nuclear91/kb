@@ -45,7 +45,9 @@ class ConversationIdentityAndPrivacyTest {
         Level before = logger.getLevel();
         logger.setLevel(Level.DEBUG);
         try {
-            for (String path : new String[]{"/api/conversations/9/turns", "/internal/conversations/append"}) {
+            for (String path : new String[]{"/api/conversations/9/turns", "/internal/conversations/append",
+                    "/api/conversations/topics", "/api/conversations/topic-candidates/documents",
+                    "/api/conversations/9/topic-scope", "/internal/conversations/retrieve-topic-v1"}) {
                 RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest(
                         "POST", path)));
                 var result = new GlobalExceptionHandler().handleOther(new IllegalStateException("private-question" +

@@ -40,6 +40,11 @@ class ConversationRouteTest {
                             MockServerHttpRequest.post("/api/conversations"),
                             MockServerHttpRequest.get("/api/conversations/9"),
                             MockServerHttpRequest.get("/api/conversations/9/turns"),
+                            MockServerHttpRequest.get("/api/conversations/topic-options"),
+                            MockServerHttpRequest.post("/api/conversations/topics"),
+                            MockServerHttpRequest.post("/api/conversations/topic-candidates/spaces"),
+                            MockServerHttpRequest.post("/api/conversations/topic-candidates/documents"),
+                            MockServerHttpRequest.get("/api/conversations/9/topic-scope"),
                             MockServerHttpRequest.delete("/api/conversations/9"))) {
                         assertThat(matchingRoutes(routes, request.build())).containsExactly("kb-app");
                     }
@@ -48,6 +53,8 @@ class ConversationRouteTest {
                                 .containsExactly("kb-ai-stream");
                     }
                     for (String path : List.of("/internal/conversations/finish", "/internal/conversations/9",
+                            "/internal/conversations/check-v2", "/internal/conversations/begin-v2",
+                            "/internal/conversations/prepare-v2", "/internal/conversations/retrieve-topic-v1", "/internal/conversations/seal-v2",
                             "/api/conversationsx")) {
                         assertThat(matchingRoutes(routes, MockServerHttpRequest.post(path).build())).isEmpty();
                     }
@@ -69,7 +76,12 @@ class ConversationRouteTest {
                             .get("http://gateway/api/conversations/9").header("Origin", origin));
                     assertThat(new DefaultCorsProcessor().process(cors, exchange)).isTrue();
                     assertThat(exchange.getResponse().getHeaders().getAccessControlExposeHeaders())
-                            .contains("X-Conversation-Id", "X-Turn-Id");
+                            .contains("X-Conversation-Id", "X-Turn-Id", "X-Topic-Error");
+                    var preflight = MockServerWebExchange.from(MockServerHttpRequest.options("http://gateway/api/ai/conversations/9/turns")
+                            .header("Origin", origin).header("Access-Control-Request-Method", "POST")
+                            .header("Access-Control-Request-Headers", "X-Topic-Research-Version,Content-Type,satoken"));
+                    assertThat(new DefaultCorsProcessor().process(cors, preflight)).isTrue();
+                    assertThat(preflight.getResponse().getHeaders().getAccessControlAllowHeaders()).contains("X-Topic-Research-Version");
                     new ConversationResponsePolicy().filter(exchange, ignored -> Mono.empty()).block();
                     assertThat(exchange.getResponse().getHeaders().getCacheControl()).isEqualTo("no-store");
                 });

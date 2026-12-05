@@ -71,7 +71,9 @@ public class InboundHeaderSanitizeFilter implements GlobalFilter, Ordered {
         } else if (AuthorizationDiagnosticEndpoints.matches(original.getPath().value())) {
             log.warn("剥离客户端自带的身份请求头 headers={} category=AUTHORIZATION_DIAGNOSTICS", present);
         } else if (SearchEndpoints.matches(original.getPath().value()) || SearchTermEndpoints.matches(original.getPath().value())
-                || AnswerCardEndpoints.matches(original.getPath().value())) {
+                || AnswerCardEndpoints.matches(original.getPath().value())
+                || original.getPath().value().startsWith("/api/conversations")
+                || original.getPath().value().startsWith("/api/ai/conversations")) {
             log.warn("剥离客户端自带的身份请求头 headers={} category=SEARCH", present);
         } else {
             log.warn("剥离客户端自带的身份请求头 headers={} path={} remote={}",

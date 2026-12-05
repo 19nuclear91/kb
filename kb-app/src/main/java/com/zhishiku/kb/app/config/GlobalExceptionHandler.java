@@ -15,6 +15,8 @@ import com.zhishiku.kb.common.security.IdentityException;
 import com.zhishiku.kb.common.security.KnowledgeGapEndpoints;
 import com.zhishiku.kb.common.security.SearchEndpoints;
 import com.zhishiku.kb.common.security.SearchTermEndpoints;
+import com.zhishiku.kb.app.service.topic.TopicFailure;
+import com.zhishiku.kb.common.domain.dto.topic.TopicProtocol;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
@@ -132,6 +134,10 @@ public class GlobalExceptionHandler {
     }
 
     public ResponseEntity<R<Void>> handleApi(ApiException e) {
+        if (e instanceof TopicFailure topic) {
+            return ResponseEntity.status(topic.httpStatus()).header("Cache-Control", "no-store")
+                    .header(TopicProtocol.ERROR_HEADER, topic.code().name()).body(R.fail(topic.getMessage()));
+        }
         if (isKnowledgeGapRequest()) {
             return KnowledgeGapAdvice.project(e);
         }

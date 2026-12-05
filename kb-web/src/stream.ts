@@ -4,7 +4,7 @@ import type { Citation } from './types';
 import type { TurnBinding } from './logic';
 
 export type StreamEvent = { type: 'delta'; text: string } | { type: 'citation'; citation: Citation }
-  | { type: 'done' } | { type: 'error'; code?: 'SEARCH_UNAVAILABLE' };
+  | { type: 'done' } | { type: 'error'; code?: 'SEARCH_UNAVAILABLE' | 'TOPIC_CONTEXT_CHANGED' | 'INPUT_BUDGET_EXCEEDED' };
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function readSse(response: Response, signal: AbortSignal, emit: (event: StreamEvent) => void,
@@ -29,7 +29,8 @@ export async function readSse(response: Response, signal: AbortSignal, emit: (ev
         emit({ type: 'citation', citation: value as unknown as Citation });
       } else {
         terminal = event as 'done' | 'error';
-        emit(terminal === 'error' && value.code === 'SEARCH_UNAVAILABLE' ? { type: 'error', code: 'SEARCH_UNAVAILABLE' } : { type: terminal });
+        emit(terminal === 'error' && ['SEARCH_UNAVAILABLE', 'TOPIC_CONTEXT_CHANGED', 'INPUT_BUDGET_EXCEEDED'].includes(String(value.code))
+          ? { type: 'error', code: value.code as 'SEARCH_UNAVAILABLE' | 'TOPIC_CONTEXT_CHANGED' | 'INPUT_BUDGET_EXCEEDED' } : { type: terminal });
       }
     }
     event = ''; data = []; bytes = 0;
@@ -66,9 +67,9 @@ export async function readSse(response: Response, signal: AbortSignal, emit: (ev
 }
 
 export async function openTurn(session: Session, conversationId: string, binding: TurnBinding, signal: AbortSignal,
-                               started: (id: string) => void, emit: (event: StreamEvent) => void) {
+                               started: (id: string) => void, emit: (event: StreamEvent) => void, topic = false) {
   const response = await session.send(`/api/ai/conversations/${positiveId(conversationId)}/turns`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json', ...(topic ? { 'X-Topic-Research-Version': '1' } : {}) },
     body: encodeJson(binding), signal,
   });
   if (!response.ok) { await response.body?.cancel().catch(() => {}); throw new ApiError(response.status); }

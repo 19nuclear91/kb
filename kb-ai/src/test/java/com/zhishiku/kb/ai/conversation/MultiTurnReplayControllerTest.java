@@ -46,7 +46,7 @@ class MultiTurnReplayControllerTest {
         var prepared = mock(MultiTurnChatService.Prepared.class);
         var id = UUID.randomUUID();
         when(prepared.result()).thenReturn(new BeginResult(9, id, 1, "FAILED", true, null));
-        when(service.prepare(9, "q", "old", 0, "token")).thenReturn(Mono.just(prepared));
+        when(service.prepare(9, "q", "old", 0, "token", null)).thenReturn(Mono.just(prepared));
         var request = new MultiTurnChatController.TurnRequest();
         request.setQuestion("q");
         request.setRequestId("old");

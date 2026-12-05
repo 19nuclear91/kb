@@ -26,6 +26,9 @@ import com.zhishiku.kb.common.embedding.EmbeddingProtocolFailure;
 import com.zhishiku.kb.common.embedding.EmbeddingRole;
 import com.zhishiku.kb.common.embedding.PreparedEmbeddingQuery;
 import com.zhishiku.kb.common.security.PermissionScope;
+import com.zhishiku.kb.app.domain.dto.topic.TopicRetrievalQuery;
+import com.zhishiku.kb.app.domain.dto.topic.TopicSearchScope;
+import com.zhishiku.kb.common.domain.dto.topic.TopicProtocol;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
@@ -40,6 +43,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.SQLException;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * 检索服务。对外<b>唯一</b>的检索入口——AI 服务也必须走这里，不得自行查库。
@@ -159,6 +163,42 @@ public class SearchService {
         });
     }
 
+    /** 身份、执行资格、持久范围与历史在同一搜索准入和授权截止内加载；网络等待不占业务事务。 */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public byte[] topicResponse(long userId, Supplier<TopicRetrievalQuery> authorize) {
+        if (authorize == null) {
+            throw new SearchFailure(SearchFailure.Kind.INVALID_INPUT);
+        }
+        return executor.execute(userId, execution -> {
+            try {
+                var query = executor.required(execution, SearchBudget.Stage.AUTHORIZATION, authorize);
+                if (query == null || query.scope() == null) {
+                    throw new SearchFailure(SearchFailure.Kind.DEPENDENCY);
+                }
+                SearchInput.validate(query.question(), query.candidates(), query.topK(), limits.maxQueryCodepoints());
+                var permission = executor.required(execution, SearchBudget.Stage.AUTHORIZATION,
+                        () -> permissionService.resolve(userId, PermissionService.PERM_VIEW));
+                var hits = retrieve(execution, query.question(), permission, query.candidates(), query.topK(),
+                        SearchFilters.empty(), query.scope());
+                var result = new TopicProtocol.Retrieval(TopicProtocol.VERSION, query.conversationId(), query.turnId(),
+                        query.scope().scopeDigest(), hits.stream().map(SearchService::topicMaterial).toList());
+                execution.resultCount(hits.size());
+                return executor.required(execution, SearchBudget.Stage.RESPONSE, () -> encoder.encodeProtocol(result));
+            } catch (DataAccessException | TransactionException failure) {
+                throw databaseFailure(failure);
+            }
+        });
+    }
+
+    private static TopicProtocol.Material topicMaterial(ChunkHit hit) {
+        if (hit.docId() == null || hit.versionId() == null || hit.chunkId() == null) {
+            throw new SearchFailure(SearchFailure.Kind.DEPENDENCY);
+        }
+        return new TopicProtocol.Material(hit.docId(), hit.docTitle(), hit.pageNo(), hit.chunkId(), hit.content(),
+                hit.versionId(), hit.versionNo(), hit.chunkIdx(), hit.headingPath(), hit.structureType(),
+                hit.sourceLineStart(), hit.sourceLineEnd(), hit.sourceCharStart(), hit.sourceCharEnd(), hit.sourceLocator());
+    }
+
     /** 成功版本只由已完成完整编码的增强服务结果提供。 */
     public record AssistedResponse(
             byte[] json
@@ -259,6 +299,11 @@ public class SearchService {
 
     private List<ChunkHit> retrieve(SearchExecutor.Execution execution, String queryText, PermissionScope scope,
                                    int candidates, int topK, SearchFilters filters) {
+        return retrieve(execution, queryText, scope, candidates, topK, filters, null);
+    }
+
+    private List<ChunkHit> retrieve(SearchExecutor.Execution execution, String queryText, PermissionScope scope,
+                                   int candidates, int topK, SearchFilters filters, TopicSearchScope topic) {
 
         // 没有任何可见范围时直接短路，省一次必然返回空的数据库往返。
         // 注意：这是性能优化，不是安全边界——安全边界在 SQL 的 aclPredicate 里。
@@ -306,7 +351,8 @@ public class SearchService {
 
         PreparedEmbeddingQuery prepared = query;
         List<ChunkHit> hits = executor.required(execution, SearchBudget.Stage.RETRIEVAL,
-                () -> filters.restricted() ? retrieval.retrieve(queryText, prepared, scope, candidates, filters)
+                () -> topic != null ? retrieval.retrieveTopic(queryText, prepared, scope, candidates, topic)
+                        : filters.restricted() ? retrieval.retrieve(queryText, prepared, scope, candidates, filters)
                         : retrieval.retrieve(queryText, prepared, scope, candidates));
 
         List<ChunkHit> ranked = hits;

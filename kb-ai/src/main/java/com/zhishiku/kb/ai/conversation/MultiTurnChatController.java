@@ -10,6 +10,8 @@ import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import com.zhishiku.kb.common.domain.dto.topic.TopicProtocol;
 import lombok.Getter;
 import lombok.Setter;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -29,6 +31,7 @@ import reactor.core.publisher.Mono;
  * 首次 SSE 与重放 JSON 的状态与媒体类型在响应提交前决定。
  */
 @RestController
+@Tag(name = "私有多轮问答", description = "普通会话与固定范围专题复用本人会话生命周期")
 @ConditionalOnProperty(prefix = "kb.conversation", name = "enabled", havingValue = "true")
 public class MultiTurnChatController {
     private final MultiTurnChatService service;
@@ -74,9 +77,22 @@ public class MultiTurnChatController {
             @ApiResponse(responseCode = "409", description = "请求绑定、轮次序号或活动资格冲突"),
             @ApiResponse(responseCode = "429", description = "当前部门配额不足"),
             @ApiResponse(responseCode = "503", description = "模型、持久化或配额能力不可用")})
-    public Mono<ResponseEntity<?>> turn(@PathVariable long id, @RequestBody TurnRequest request,
-                                        @Parameter(hidden = true) @RequestHeader(value = "satoken", required = false) String token,
-                                        @RequestHeader(value = "X-Request-Id", required = false) String header) {
+    public Mono<ResponseEntity<?>> turn(
+            @Parameter(name = "id", required = true, description = "本人会话正整数ID，专题与会话共用ID")
+            @PathVariable
+            long id,
+            @RequestBody
+            TurnRequest request,
+            @Parameter(name = "satoken", description = "当前调用者会话令牌，无有效身份时拒绝访问")
+            @RequestHeader(value = "satoken", required = false)
+            String token,
+            @Parameter(name = "X-Request-Id", description = "1至128码点的原请求标识，正文未传时必需，两者同时出现须一致")
+            @RequestHeader(value = "X-Request-Id", required = false)
+            String header,
+            @Parameter(name = "X-Topic-Research-Version", description = "专题新生成必需且精确为1；普通会话不据此改变类型")
+            @RequestHeader(value = TopicProtocol.CLIENT_HEADER, required = false)
+            String topicVersion
+    ) {
         return Mono.defer(() -> {
             if (id <= 0 || request.getQuestion() == null || request.getQuestion().isBlank()
                     || request.getQuestion().codePointCount(0, request.getQuestion().length()) > properties.getMaxQuestionCodepoints()
@@ -90,7 +106,7 @@ public class MultiTurnChatController {
             if (chosen == null || chosen.isEmpty() || chosen.codePointCount(0, chosen.length()) > 128
                     || !MultiTurnChatService.unicode(chosen) || chosen.chars().anyMatch(Character::isISOControl))
                 throw invalid();
-            return service.prepare(id, request.getQuestion(), chosen, request.getExpectedLastTurnSeq(), token).map(prepared -> {
+             return service.prepare(id, request.getQuestion(), chosen, request.getExpectedLastTurnSeq(), token, topicVersion).map(prepared -> {
                 var result = prepared.result();
                 var response = ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Conversation-Id",
                                 Long.toString(result.conversationId()))
@@ -101,6 +117,10 @@ public class MultiTurnChatController {
                 return response.contentType(MediaType.TEXT_EVENT_STREAM).body(service.stream(prepared));
             });
         });
+    }
+
+    public Mono<ResponseEntity<?>> turn(long id, TurnRequest request, String token, String header) {
+        return turn(id, request, token, header, null);
     }
 
     private static ResponseStatusException invalid() {

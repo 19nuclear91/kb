@@ -71,6 +71,7 @@ logging:
     com.zhishiku.kb.app.auth.mapper.RolePermissionMapper: "OFF"
     com.zhishiku.kb.app.space.mapper.SpaceMapper: "OFF"
     com.zhishiku.kb.app.conversation.mapper: "OFF"
+    com.zhishiku.kb.app.mapper.topic: "OFF"
     com.zhishiku.kb.app.knowledgegap.mapper: "OFF"
     com.zhishiku.kb.app.auth.mapper.IdentityQueryMapper: "OFF"
     com.zhishiku.kb.app.auth.mapper.AuditQueryMapper: "OFF"
@@ -151,6 +152,11 @@ kb:
       sampling-probability: ${KB_TELEMETRY_SAMPLING_PROBABILITY:1.0}
   conversation:
     enabled: ${KB_CONVERSATION_ENABLED:false}
+    # 专题随 dev/prod 共用此默认关闭配置；只允许在硬上限内下调。
+    topic:
+      enabled: ${KB_CONVERSATION_TOPIC_ENABLED:false}
+      max-spaces: ${KB_CONVERSATION_TOPIC_MAX_SPACES:5}
+      max-documents: ${KB_CONVERSATION_TOPIC_MAX_DOCUMENTS:50}
     secret: ${KB_CONVERSATION_SECRET:}
     ai-base-url: ${KB_AI_BASE_URL:}
   # 开发态登录入口开关。生产必须为 false，由网关或 SSO 提供可信身份后建立 Sa-Token 会话。

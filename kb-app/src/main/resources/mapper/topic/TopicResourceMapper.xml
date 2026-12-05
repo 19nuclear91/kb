@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zhishiku.kb.app.mapper.topic.TopicResourceMapper">
+    <!-- 成员仅限制业务集合，不能替代调用者spaceIds/principalKeys授权。 -->
+    <sql id="scopePredicate">
+        <choose>
+            <when test="topic != null and topic.ids != null and topic.ids.size() > 0 and topic.type.name() == 'SPACES'">
+                d.space_id IN <foreach collection="topic.ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </when>
+            <when test="topic != null and topic.ids != null and topic.ids.size() > 0 and topic.type.name() == 'DOCUMENTS'">
+                d.id IN <foreach collection="topic.ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </when>
+            <otherwise>FALSE</otherwise>
+        </choose>
+    </sql>
+    <select id="candidates" resultType="com.zhishiku.kb.app.domain.dto.topic.TopicCandidateRow">
+        <choose>
+            <when test="type != null and type.name() == 'SPACES'">
+                SELECT s.id, s.name AS label, NULL::text AS space_name FROM kb_space s
+                WHERE s.archived = false AND EXISTS (
+                    SELECT 1 FROM kb_doc_chunk c JOIN kb_document d ON d.id = c.doc_id
+                    WHERE d.space_id = s.id AND
+                    <include refid="com.zhishiku.kb.app.search.mapper.SearchMapper.searchableChunkPredicate"/>
+                )
+                <if test="pattern != null">AND s.name ILIKE #{pattern} ESCAPE '\'</if>
+                <if test="afterId != null">AND s.id &gt; #{afterId}</if>
+                <if test="selectedIds != null">
+                    AND <choose>
+                        <when test="selectedIds.size() > 0">s.id IN
+                            <foreach collection="selectedIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+                        </when>
+                        <otherwise>FALSE</otherwise>
+                    </choose>
+                </if>
+                ORDER BY s.id LIMIT #{limit}
+            </when>
+            <otherwise>
+                SELECT d.id, d.title AS label, s.name AS space_name
+                FROM kb_document d JOIN kb_space s ON s.id = d.space_id
+                WHERE EXISTS (SELECT 1 FROM kb_doc_chunk c WHERE c.doc_id = d.id AND
+                    <include refid="com.zhishiku.kb.app.search.mapper.SearchMapper.searchableChunkPredicate"/>)
+                <if test="type == null or type.name() != 'DOCUMENTS'">AND FALSE</if>
+                <if test="pattern != null">AND d.title ILIKE #{pattern} ESCAPE '\'</if>
+                <if test="afterId != null">AND d.id &gt; #{afterId}</if>
+                <if test="selectedIds != null">
+                    AND <choose>
+                        <when test="selectedIds.size() > 0">d.id IN
+                            <foreach collection="selectedIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+                        </when>
+                        <otherwise>FALSE</otherwise>
+                    </choose>
+                </if>
+                ORDER BY d.id LIMIT #{limit}
+            </otherwise>
+        </choose>
+    </select>
+    <!-- 已保存文档名称按当前文档/版本读取资格展示，不要求仍有当前可检索分块。 -->
+    <select id="documentNames" resultType="com.zhishiku.kb.app.domain.dto.topic.TopicCandidateRow">
+        <bind name="aclPermission" value="'view'"/>
+        SELECT d.id, d.title AS label, NULL::text AS space_name FROM kb_document d
+        WHERE d.status &lt;&gt; 'deleted' AND d.security_level &lt;= #{clearance}
+        AND <include refid="com.zhishiku.kb.app.document.mapper.DocumentMapper.documentAccessPredicate"/>
+        AND <include refid="com.zhishiku.kb.app.document.mapper.DocumentMapper.parentVersionVisibility"/>
+        AND <choose>
+            <when test="selectedIds != null and selectedIds.size() > 0">d.id IN
+                <foreach collection="selectedIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </when>
+            <otherwise>FALSE</otherwise>
+        </choose>
+        ORDER BY d.id
+    </select>
+    <!-- 此查询只判断当前成员事实；服务还必须与固定版本的当前读取权限相交。 -->
+    <select id="inScope" resultType="com.zhishiku.kb.common.conversation.SourceKey">
+        SELECT d.id AS document_id, v.id AS version_id FROM kb_document d
+        JOIN kb_document_version v ON v.doc_id = d.id
+        JOIN kb_space s ON s.id = d.space_id AND s.archived = false
+        WHERE d.status NOT IN ('deleted', 'archived') AND <include refid="scopePredicate"/>
+        AND <choose>
+            <when test="sources != null and sources.size() > 0">
+                <foreach collection="sources" item="source" open="(" separator=" OR " close=")">
+                    (d.id = #{source.documentId} AND v.id = #{source.versionId})
+                </foreach>
+            </when>
+            <otherwise>FALSE</otherwise>
+        </choose>
+    </select>
+    <!-- 封存时只校验实际分块归属，不把召回V1替换为后来发布的V2。 -->
+    <select id="matchingChunks" resultType="int">
+        SELECT count(*) FROM kb_doc_chunk c WHERE
+        <choose>
+            <when test="citations != null and citations.size() > 0">
+                <foreach collection="citations" item="item" open="(" separator=" OR " close=")">
+                    (c.id = #{item.chunkId} AND c.doc_id = #{item.documentId} AND c.version_id = #{item.versionId})
+                </foreach>
+            </when>
+            <otherwise>FALSE</otherwise>
+        </choose>
+    </select>
+</mapper>

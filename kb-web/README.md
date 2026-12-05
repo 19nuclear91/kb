@@ -14,6 +14,12 @@ npm run build
 
 单元测试仅使用内存替身和模拟 DOM，不启动应用、浏览器、数据库、Redis、MinIO 或模型服务，不测试说明文档内容。
 
+## 私有专题研究
+
+助手内新增跨空间或固定文档集合的专题创建与只读范围，仍使用 `/assistant/:conversationId` 唯一会话路由。创建表单按需懒加载，范围及明确的CHAT/TOPIC类型从服务端读取；范围协议失败时禁用发送。未知创建结果锁定原意图，隐藏/离页/换号取消请求并清理私有状态。专题开关默认关闭，已有历史/删除与新建资格分开。2026-12-05已同步主规格并[归档](../openspec/changes/archive/2026-12-05-topic-research-workspace/archive-record.md)，最终前端118项及类型检查、构建、包体隔离通过，尚未部署。见[使用说明](../docs/topic-research.md)、[API](../docs/topic-research-api.md)和[验证记录](../openspec/changes/archive/2026-12-05-topic-research-workspace/verification.md)。
+
+包体报告新增 `topicCreate`、`topicScope` 场景，检查入口、登录和文档列表不包含专题业务，助手静态依赖不包含创建表单。与缺少这些场景的旧基线比较时须显式登记；本次仅静态构建，不代表实际浏览器或联调已验证。
+
 ## 知识订阅与更新
 
 2026-11-27已同步主规格并[归档](../openspec/changes/archive/2026-11-27-knowledge-subscriptions-and-digests/archive-record.md)，最终前端白名单23文件/265项、类型检查、构建及包体隔离通过，尚未部署。详情见[核验报告](../openspec/changes/archive/2026-11-27-knowledge-subscriptions-and-digests/verify-report.md)。

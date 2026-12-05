@@ -29,6 +29,15 @@ public class SearchResponseEncoder {
     }
 
     public byte[] encodeValue(Object value) {
+        return encodeBounded(R.ok(value));
+    }
+
+    /** 内部专题协议包含自身完整身份，不附公开R包装，完整外层仍计入响应字节限制。 */
+    public byte[] encodeProtocol(Object value) {
+        return encodeBounded(value);
+    }
+
+    private byte[] encodeBounded(Object value) {
         var output = new ByteArrayOutputStream() {
             private void check(int size) {
                 var context = SearchContext.current();
@@ -53,7 +62,7 @@ public class SearchResponseEncoder {
             }
         };
         try {
-            json.writeValue(output, R.ok(value));
+            json.writeValue(output, value);
             return output.toByteArray();
         } catch (IOException failure) {
             Throwable cause = failure;

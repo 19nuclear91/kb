@@ -13,6 +13,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * 成对保留历史，材料 Unicode 裁剪；原始当前问题从不截断。
@@ -107,20 +108,27 @@ public class ConversationBudget {
     }
 
     public String query(List<HistoryTurn> supplied, String current) {
+        var ids = queryHistoryIds(supplied, current);
+        var previous = new ArrayList<>(supplied.stream().filter(history -> ids.contains(history.id()))
+                .sorted(Comparator.comparingLong(HistoryTurn::turnSeq)).map(HistoryTurn::question).toList());
+        previous.add(current);
+        return String.join("\n", previous);
+    }
+
+    public List<UUID> queryHistoryIds(List<HistoryTurn> supplied, String current) {
         var history =
                 supplied.stream().filter(this::validHistory).sorted(Comparator.comparingLong(HistoryTurn::turnSeq)).toList();
         int remaining = 8000 - current.codePointCount(0, current.length());
-        List<String> previous = new ArrayList<>();
+        List<UUID> previous = new ArrayList<>();
         for (int i = history.size() - 1; i >= 0 && previous.size() < 2; i--) {
             String text = history.get(i).question();
             int length = text.codePointCount(0, text.length());
             if (length + 1 <= remaining) {
-                previous.addFirst(text);
+                previous.addFirst(history.get(i).id());
                 remaining -= length + 1;
             }
         }
-        previous.add(current);
-        return String.join("\n", previous);
+        return List.copyOf(previous);
     }
 
     private boolean validHistory(HistoryTurn h) {

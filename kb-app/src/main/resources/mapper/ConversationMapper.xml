@@ -4,6 +4,7 @@
     <resultMap id="ConversationRow" type="com.zhishiku.kb.app.conversation.model.ConversationRow">
         <result property="id" column="id"/>
         <result property="ownerUserId" column="owner_user_id"/>
+        <result property="kind" column="kind"/>
         <result property="title" column="title"/>
         <result property="createRequestId" column="create_request_id"/>
         <result property="creationDigest" column="creation_digest"/>
@@ -139,9 +140,9 @@
         FROM picked p WHERE s.turn_id = p.turn_id RETURNING s.*
     </select>
     <insert id="insertConversation" useGeneratedKeys="true" keyProperty="id">INSERT INTO kb_conversation (owner_user_id,
-        title, create_request_id, creation_digest, last_turn_seq, active_turn_id, execution_epoch, created_at,
+        kind, title, create_request_id, creation_digest, last_turn_seq, active_turn_id, execution_epoch, created_at,
         updated_at, deleted_at)
-        VALUES (#{ownerUserId}, #{title}, #{createRequestId}, #{creationDigest}, #{lastTurnSeq}, #{activeTurnId},
+        VALUES (#{ownerUserId}, #{kind}, #{title}, #{createRequestId}, #{creationDigest}, #{lastTurnSeq}, #{activeTurnId},
         #{executionEpoch}, #{createdAt}, #{updatedAt}, #{deletedAt}) ON CONFLICT (owner_user_id, create_request_id) DO
         NOTHING
     </insert>

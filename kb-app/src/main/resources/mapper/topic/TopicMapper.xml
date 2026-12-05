@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zhishiku.kb.app.mapper.topic.TopicMapper">
+    <select id="find" resultType="com.zhishiku.kb.app.domain.topic.TopicRow">
+        SELECT conversation_id, scope_type, member_count, scope_digest
+        FROM kb_conversation_topic WHERE conversation_id = #{conversationId}
+    </select>
+    <select id="members" resultType="com.zhishiku.kb.app.domain.topic.TopicMemberRow">
+        SELECT conversation_id, ordinal, resource_id FROM kb_conversation_topic_member
+        WHERE conversation_id = #{conversationId} ORDER BY ordinal
+    </select>
+    <insert id="insert">
+        INSERT INTO kb_conversation_topic (conversation_id, scope_type, member_count, scope_digest)
+        VALUES (#{conversationId}, #{scopeType}, #{memberCount}, #{scopeDigest})
+    </insert>
+    <insert id="insertMember">
+        INSERT INTO kb_conversation_topic_member (conversation_id, ordinal, resource_id)
+        VALUES (#{conversationId}, #{ordinal}, #{resourceId})
+    </insert>
+    <!-- 调用者先锁会话并写墓碑；外键仅级联本专题的成员。 -->
+    <delete id="delete">DELETE FROM kb_conversation_topic WHERE conversation_id = #{conversationId}</delete>
+</mapper>

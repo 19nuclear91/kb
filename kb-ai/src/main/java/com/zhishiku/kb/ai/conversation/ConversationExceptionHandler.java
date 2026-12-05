@@ -1,5 +1,6 @@
 package com.zhishiku.kb.ai.conversation;
 
+import com.zhishiku.kb.ai.service.topic.TopicContextChangedException;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.ResponseEntity;
@@ -17,6 +18,10 @@ import java.util.Map;
 public class ConversationExceptionHandler {
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<Map<String, String>> status(ResponseStatusException error) {
+        if (error instanceof TopicContextChangedException) {
+            return ResponseEntity.status(409).header("Cache-Control", "no-store")
+                    .body(Map.of("code", TopicContextChangedException.CODE, "message", TopicContextChangedException.MESSAGE));
+        }
         if (error instanceof InputBudgetExceededException) {
             return ResponseEntity.badRequest().header("Cache-Control", "no-store")
                     .body(Map.of("code", InputBudgetExceededException.CODE, "message", InputBudgetExceededException.MESSAGE));

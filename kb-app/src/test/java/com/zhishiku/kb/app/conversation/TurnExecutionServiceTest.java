@@ -95,14 +95,15 @@ class TurnExecutionServiceTest {
     @Test
     void observationRunsAfterBusinessWritesAndScrubbing() {
         var observer = mock(com.zhishiku.kb.app.aiusage.service.AiMultiObservation.class);
-        service.setObservation(observer);
-        var key = begin();
+        var observed = new TurnExecutionService(mapper, reads, identity, documents, properties,
+                new ObjectMapper(), clock, null, observer);
+        observed.begin(1, 1, 9, "问题", "r", 0L);
         var order = inOrder(mapper, observer);
         order.verify(mapper).insertTurn(any());
         order.verify(mapper).updateConversation(any());
         order.verify(observer).begin(org.mockito.ArgumentMatchers.eq(1L), any());
         org.mockito.Mockito.clearInvocations(mapper, observer);
-        service.delete(1, 9);
+        observed.delete(1, 9);
         order = inOrder(mapper, observer);
         order.verify(mapper).updateTurn(any());
         order.verify(mapper).clearCitations(9);

@@ -32,7 +32,7 @@ export interface CitationDetail extends Citation {
   status: 'AVAILABLE' | 'CHUNK_UNAVAILABLE'; chunk: ({ content: string } & Citation) | null;
   previewPath: string; downloadPath: string | null;
 }
-export interface Conversation { id: Id; title: string; createdAt: string; lastTurnSeq: bigint; activeTurnId: string | null }
+export interface Conversation { id: Id; title: string; createdAt: string; lastTurnSeq: bigint; activeTurnId: string | null; kind: 'CHAT' | 'TOPIC' }
 export interface Turn {
   id: string; turnSeq: bigint; question: string; answer: string | null; status: string; visibility: string;
   message?: string; citations: Citation[]; usageStatus: string; settlementState: string;
