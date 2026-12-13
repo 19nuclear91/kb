@@ -90,6 +90,32 @@ class ConflictAdmissionQueriesTest {
     }
 
     @Test
+    void fixedCandidateRechecksExactVersionAndRoleSpecificAuthorizationWithoutVersionFallback() {
+        when(mapper.candidateByIdentity(anyList(), anyShort(), eq(true), eq(9007199254740993L), eq(21L)))
+                .thenReturn(new ConflictCandidateRow(9007199254740993L, "当前资料", "空间", 21, 3, 4,
+                        ConflictApplicabilityKind.DATE, LocalDate.of(2026, 1, 1), LocalDate.of(2027, 1, 1)));
+
+        var main = queries.fixedCandidate("session", ConflictSourceRole.MAIN, 9007199254740993L, 21);
+
+        assertThat(main.documentId()).isEqualTo("9007199254740993");
+        assertThat(main.applicabilityRevision()).isEqualTo("4");
+        verify(mapper).candidateByIdentity(anyList(), anyShort(), eq(true), eq(9007199254740993L), eq(21L));
+
+        when(mapper.candidateByIdentity(anyList(), anyShort(), eq(false), eq(12L), eq(22L)))
+                .thenReturn(new ConflictCandidateRow(12, "参考资料", "空间", 22, 3, 4,
+                        ConflictApplicabilityKind.DATE, LocalDate.of(2026, 1, 1), LocalDate.of(2027, 1, 1)));
+        assertThat(queries.fixedCandidate("session", ConflictSourceRole.REFERENCE, 12, 22).documentId())
+                .isEqualTo("12");
+        verify(mapper).candidateByIdentity(anyList(), anyShort(), eq(false), eq(12L), eq(22L));
+
+        assertThatThrownBy(() -> queries.fixedCandidate("session", ConflictSourceRole.MAIN, 12, 23))
+                .isInstanceOfSatisfying(ConflictAccessFailure.class, failure -> {
+                    assertThat(failure.httpStatus()).isEqualTo(404);
+                    assertThat(failure.errorCode()).isEqualTo(ConflictErrorCode.FORBIDDEN_OR_NOT_FOUND);
+                });
+    }
+
+    @Test
     void cursorFromDifferentRoleOrKeywordIsRejectedBeforeCandidateQuery() {
         String cursor = QueryCursor.encode("conflict-candidates",
                 filters(ConflictSourceRole.MAIN, "原关键字", 20), 9);

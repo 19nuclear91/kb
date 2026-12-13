@@ -154,6 +154,64 @@ it('来源版本变化拒绝保留原ID以便核对，不切换版本重发', as
   expect((screen.getByRole('button', { name: '开始检查' }) as HTMLButtonElement).disabled).toBe(true);
 });
 
+it('雷达固定版本预填会逐侧重核权限，需显式确认；来源变更不自动切换新版', async () => {
+  const { transport } = await connect((path, options) => {
+    if (options.method === 'POST') return response({ errorCode: 'SOURCE_CHANGED' }, 409);
+    if (path.includes('/candidates/1/versions/11?role=REFERENCE')) return response(source('1'));
+    if (path.includes('/candidates/2/versions/12?role=REFERENCE')) return response(source('2'));
+    if (path.includes('/candidates/1/versions/11?role=MAIN')) return response(source('1'));
+    return response(page([source(path.includes('role=MAIN') ? '1' : '2')]));
+  });
+  mountRouter(() => h(ConflictCreate), { path: '/knowledge-conflicts/new', state: { healthScanCandidate: {
+    leftDocumentId: '1', leftVersionId: '11', rightDocumentId: '2', rightVersionId: '12',
+  } } });
+
+  const rolePicker = await screen.findByRole('region', { name: '雷达候选角色选择' });
+  await fireEvent.click(within(rolePicker).getByRole('radio', { name: /主文档：资料1/ }));
+  await fireEvent.click(within(rolePicker).getByRole('button', { name: '按所选角色重新核对并填入' }));
+  await screen.findByText(/角色已由你明确选择/);
+  const selected = screen.getByRole('region', { name: '固定选择确认' });
+  expect(within(selected).getByText(/主文档：资料1 · v1/)).toBeTruthy();
+  expect(within(selected).getByText(/资料2 · 空间2 · v1/)).toBeTruthy();
+  expect((screen.getByRole('checkbox', { name: /我已核对当前版本/ }) as HTMLInputElement).checked).toBe(false);
+  expect(transport.mock.calls.some(([path]) => String(path).includes('/candidates/1/versions/11?role=REFERENCE'))).toBe(true);
+  expect(transport.mock.calls.some(([path]) => String(path).includes('/candidates/1/versions/11?role=MAIN'))).toBe(true);
+  expect(transport.mock.calls.some(([path]) => String(path).includes('/candidates/2/versions/12?role=REFERENCE'))).toBe(true);
+  expect(transport.mock.calls.filter(([, options]) => options.method === 'POST')).toHaveLength(0);
+
+  await fireEvent.click(screen.getByRole('checkbox', { name: /我已核对当前版本/ }));
+  await fireEvent.click(screen.getByRole('button', { name: '开始检查' }));
+  await screen.findByRole('region', { name: '待重新核对的原选择' });
+  expect(screen.getByText(/主文档 1 · 原版本 11/)).toBeTruthy();
+  expect(screen.getByText(/参考 2 · 原版本 12/)).toBeTruthy();
+  const create = JSON.parse(String(transport.mock.calls.find(([, options]) => options.method === 'POST')?.[1].body));
+  expect(create.main).toMatchObject({ documentId: '1', versionId: '11', applicabilityRevision: '1' });
+  expect(create.references[0]).toMatchObject({ documentId: '2', versionId: '12', applicabilityRevision: '1' });
+  expect(transport.mock.calls.filter(([, options]) => options.method === 'POST')).toHaveLength(1);
+});
+
+it('雷达候选角色重核发现权限或适用期变化时清除候选并要求重新读取', async () => {
+  await connect(path => {
+    if (path.includes('/candidates/1/versions/11?role=MAIN')) return response({ ...source('1'), applicabilityRevision: '2' });
+    if (path.includes('/candidates/1/versions/11?role=REFERENCE')) return response(source('1'));
+    if (path.includes('/candidates/2/versions/12?role=REFERENCE')) return response(source('2'));
+    return response(page([]));
+  });
+  mountRouter(() => h(ConflictCreate), { path: '/knowledge-conflicts/new', state: { healthScanCandidate: {
+    leftDocumentId: '1', leftVersionId: '11', rightDocumentId: '2', rightVersionId: '12',
+  } } });
+
+  const rolePicker = await screen.findByRole('region', { name: '雷达候选角色选择' });
+  await fireEvent.click(within(rolePicker).getByRole('radio', { name: /主文档：资料1/ }));
+  await fireEvent.click(within(rolePicker).getByRole('button', { name: '按所选角色重新核对并填入' }));
+
+  await screen.findByText(/适用期修订已变化/);
+  expect(screen.queryByRole('region', { name: '雷达候选角色选择' })).toBeNull();
+  expect(screen.getByText('主文档：尚未选择')).toBeTruthy();
+  expect((screen.getByRole('checkbox', { name: /我已核对当前版本/ }) as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByRole('button', { name: '开始检查' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
 it('页面隐藏立即卸载证据和草稿，恢复只重新读取', async () => {
   const { transport } = await connect(() => response(detail()));
   mountRouter(() => h(ConflictPage), { path: '/knowledge-conflicts/9007199254740993', routes: [{ path: '/knowledge-conflicts/:checkId', component: ConflictPage }] });

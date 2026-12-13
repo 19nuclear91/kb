@@ -42,6 +42,17 @@ public interface SpaceMapper {
                          @Param("manageSpaceIds") List<Long> manageSpaceIds,
                          @Param("globalManager") boolean globalManager);
 
+    List<SpaceRecord> readableCandidates(@Param("namePattern") String namePattern,
+                                         @Param("afterId") Long afterId,
+                                         @Param("fetch") int fetch,
+                                         @Param("viewSpaceIds") List<Long> viewSpaceIds);
+
+    Long findReadableSpace(@Param("spaceId") long spaceId,
+                           @Param("viewSpaceIds") List<Long> viewSpaceIds);
+
+    Long lockReadableSpace(@Param("spaceId") long spaceId,
+                           @Param("viewSpaceIds") List<Long> viewSpaceIds);
+
     /**
      * 不带权限过滤的原始行，仅供写路径在完成鉴权后读取当前状态。
      */

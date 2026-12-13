@@ -2,6 +2,7 @@ package com.zhishiku.kb.app.service.impl.conflict;
 
 import com.zhishiku.kb.app.auth.service.PermissionService;
 import com.zhishiku.kb.app.config.KnowledgeConflictProperties;
+import com.zhishiku.kb.app.domain.dto.conflict.ConflictCandidateRow;
 import com.zhishiku.kb.app.domain.req.conflict.ConflictRequests;
 import com.zhishiku.kb.app.domain.vo.conflict.ConflictViews;
 import com.zhishiku.kb.app.enums.conflict.ConflictCommandState;
@@ -59,13 +60,45 @@ public class ConflictAdmissionQueries {
                 query.role() == ConflictSourceRole.MAIN, QueryParameters.like(query.keyword()),
                 cursor == null ? null : cursor.id(), query.limit() + 1);
         boolean more = rows.size() > query.limit();
-        var page = rows.stream().limit(query.limit()).map(row -> new ConflictViews.Candidate(
-                Long.toString(row.documentId()), row.title(), row.spaceName(), Long.toString(row.versionId()),
-                row.versionNo(), Long.toString(row.applicabilityRevision()), row.applicabilityKind(),
-                row.effectiveFrom(), row.effectiveUntil())).toList();
+        var page = rows.stream().limit(query.limit()).map(ConflictAdmissionQueries::candidate).toList();
         String next = more ? QueryCursor.encode(CANDIDATE_CURSOR, filters, rows.get(query.limit() - 1).documentId())
                 : null;
         return new ConflictViews.CandidatePage(page, more, next);
+    }
+
+    public ConflictViews.Candidate fixedCandidate(String token, ConflictSourceRole role, long documentId,
+                                                   long versionId) {
+        var identity = access.currentIdentity(token);
+        if (!properties.isEnabled()) {
+            throw new ConflictAccessFailure(ConflictErrorCode.FEATURE_DISABLED, 503);
+        }
+        if (role == null || documentId <= 0 || versionId <= 0) {
+            throw new ConflictAccessFailure(ConflictErrorCode.VALIDATION_FAILED, 400);
+        }
+        var principal = permissions.principalOf(identity.userId());
+        try {
+            principal.requireEnabled();
+        } catch (IdentityException invalid) {
+            throw new ConflictAccessFailure(ConflictErrorCode.IDENTITY_INVALID, invalid.httpStatus());
+        }
+        var scope = permissions.resolve(principal, PermissionService.PERM_VIEW);
+        if (scope.seesNothing()) {
+            throw inaccessibleFixedCandidate();
+        }
+        ConflictCandidateRow row;
+        try {
+            row = mapper.candidateByIdentity(Arrays.asList(scope.principalKeys()), scope.clearanceLevel(),
+                    role == ConflictSourceRole.MAIN, documentId, versionId);
+        } catch (RuntimeException unavailable) {
+            throw new ConflictAccessFailure(ConflictErrorCode.DEPENDENCY_UNAVAILABLE, 503);
+        }
+        if (row == null) {
+            throw inaccessibleFixedCandidate();
+        }
+        if (row.documentId() != documentId || row.versionId() != versionId) {
+            throw new ConflictAccessFailure(ConflictErrorCode.DEPENDENCY_UNAVAILABLE, 503);
+        }
+        return candidate(row);
     }
 
     public ConflictViews.CommandReceipt command(String token, UUID requestId) {
@@ -83,5 +116,15 @@ public class ConflictAdmissionQueries {
         return new ConflictViews.CommandReceipt(requestId, receipt.getCommandType(), receipt.getState(),
                 receipt.getResultCode(), receipt.getState() == ConflictCommandState.ACCEPTED
                         ? null : receipt.getCreatedAt());
+    }
+
+    private static ConflictViews.Candidate candidate(ConflictCandidateRow row) {
+        return new ConflictViews.Candidate(Long.toString(row.documentId()), row.title(), row.spaceName(),
+                Long.toString(row.versionId()), row.versionNo(), Long.toString(row.applicabilityRevision()),
+                row.applicabilityKind(), row.effectiveFrom(), row.effectiveUntil());
+    }
+
+    private static ConflictAccessFailure inaccessibleFixedCandidate() {
+        return new ConflictAccessFailure(ConflictErrorCode.FORBIDDEN_OR_NOT_FOUND, 404);
     }
 }

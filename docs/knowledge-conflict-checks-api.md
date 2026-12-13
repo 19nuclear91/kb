@@ -16,6 +16,8 @@
 
 成功 `data` 为 `{items, hasMore, nextCursor}`。每项包含 `documentId`、`title`、`spaceName`、`versionId`、`versionNo`、`applicabilityRevision`、`applicabilityKind`、`effectiveFrom`、`effectiveUntil`。
 
+`GET /api/knowledge-conflict-checks/candidates/{documentId}/versions/{versionId}?role=MAIN|REFERENCE` 用于从知识健康雷达预填一个固定候选。它只在传入版本仍是该文档当前发布版本时返回资料和当前适用期修订；MAIN 按当前 `view/edit` 过滤，REFERENCE 按当前 `view` 过滤，密级也在服务端重核。若原候选已变为历史版本或当前不可访问，统一按资源不可访问处理，不自动替换为新版。此预填查询不要求健康扫描权限，也不代表检查创建已获准；创建仍会独立重核双方身份、当前版本、适用期修订、MAIN 的 view/edit 和 REFERENCE 的 view。
+
 ## 创建检查
 
 `POST /api/knowledge-conflict-checks`

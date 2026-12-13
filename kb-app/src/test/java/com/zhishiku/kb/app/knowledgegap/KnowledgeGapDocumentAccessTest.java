@@ -8,6 +8,7 @@ import com.zhishiku.kb.app.document.model.PublishedDocumentReference;
 import com.zhishiku.kb.app.document.service.PublishedDocumentQueryService;
 import com.zhishiku.kb.app.support.MapperRowStub;
 import com.zhishiku.kb.common.api.ApiException;
+import com.zhishiku.kb.common.conversation.SourceKey;
 import com.zhishiku.kb.common.review.PublicationEvidence;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.junit.jupiter.api.BeforeEach;
@@ -98,13 +99,20 @@ class KnowledgeGapDocumentAccessTest {
         String find = configuration.getMappedStatement(namespace + "find").getBoundSql(params).getSql()
                 .replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
         assertThat(find).contains("v.doc_id = d.id", "d.id = ? and v.id = ?", "d.status not in ('deleted', 'archived')",
-                "d.security_level <= ?", "s.archived = false", "va.permission = 'view'",
+                "d.security_level <= ?", "s.archived = false", "a.permission = 'view'",
                 "v.publication_evidence in ('published', 'observed_current')");
         assertThat(find).doesNotContain("d.current_version_id");
         String candidates = configuration.getMappedStatement(namespace + "candidates").getBoundSql(params).getSql()
                 .replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
         assertThat(candidates).contains("v.id = d.current_version_id", "order by d.id asc limit ?");
         assertThat(candidates.indexOf("v.publication_evidence in")).isLessThan(candidates.indexOf("order by"));
+        params.put("sources", List.of(new SourceKey(11, 21), new SourceKey(12, 22)));
+        String fixed = configuration.getMappedStatement(namespace + "visibleFixedSources").getBoundSql(params)
+                .getSql().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+        assertThat(fixed).contains("d.status not in ('deleted', 'archived')", "s.archived = false",
+                        "a.permission = ?", "v.publication_evidence in ('published', 'observed_current')",
+                        "d.id = ? and v.id = ?")
+                .doesNotContain("content", "file_name", "model_analysis");
         var result = MapperRowStub.readOne(configuration, namespace + "find", params,
                 Map.of("document_id", 9007199254740993L, "version_id", 9007199254740994L,
                         "title", "固定标题", "publication_evidence", "OBSERVED_CURRENT"), PublishedDocumentReference.class);

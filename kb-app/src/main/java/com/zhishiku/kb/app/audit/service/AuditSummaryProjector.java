@@ -170,6 +170,8 @@ public class AuditSummaryProjector {
                     "version", Kind.COUNT, "dictionaryRevision", Kind.COUNT, "changedFields", Kind.TERM_FIELDS);
             case SEARCH_CORRECTION_CREATE, SEARCH_CORRECTION_UPDATE -> fields("correctionId", Kind.ID, "targetTermId", Kind.ID,
                     "enabled", Kind.BOOL, "version", Kind.COUNT, "dictionaryRevision", Kind.COUNT, "changedFields", Kind.CORRECTION_FIELDS);
+            case KNOWLEDGE_GAP_TOPIC_CREATE, KNOWLEDGE_GAP_TOPIC_UPDATE -> fields("topicId", Kind.ID,
+                    "enabled", Kind.BOOL, "version", Kind.COUNT, "nameChanged", Kind.BOOL);
             case ANSWER_CARD_CREATE, ANSWER_CARD_SAVE, ANSWER_CARD_SUBMIT, ANSWER_CARD_APPROVE,
                     ANSWER_CARD_REJECT, ANSWER_CARD_WITHDRAW, ANSWER_CARD_STEWARDSHIP_UPDATE, ANSWER_CARD_CONFIRM ->
                     fields("cardId", Kind.ID, "spaceId", Kind.ID, "revisionId", Kind.NULLABLE_ID,

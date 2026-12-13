@@ -67,7 +67,8 @@ class KnowledgeGapTransactionTest {
             var calls = fixture.calls;
             assertThat(calls.subList(0, 2)).containsExactly("configureLockTimeout", "claim");
             if (action == KnowledgeGapAction.CREATE) {
-                assertThat(calls).containsSubsequence("claim", "ensureActorGuard", "lockActorGuard", "countOpen", "create", "insertEvent",
+                 assertThat(calls).containsSubsequence("claim", "ensureActorGuard", "lockActorGuard", "scope",
+                         "countOpen", "create", "insertEvent",
                         "insertReceptionRecipients", "complete");
                 assertThat(calls).doesNotContain("lock", "advance");
             } else {

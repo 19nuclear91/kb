@@ -16,7 +16,7 @@ public class AiQueryCacheFilter implements WebFilter, Ordered {
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
         String path = exchange.getRequest().getPath().value();
         if (path.startsWith("/api/admin/ai/") || path.startsWith("/api/admin/reports/")
-                || path.matches("/api/admin/spaces/[^/]+/health-radar/?")) {
+                || path.matches("/api/admin/spaces/[^/]+/(health-radar|health-insights|health-scans(?:/[^/]+)*)/?")) {
             exchange.getResponse().beforeCommit(() -> {
                 exchange.getResponse().getHeaders().setCacheControl("no-store");
                 return Mono.empty();

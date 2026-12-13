@@ -53,11 +53,24 @@ public interface KnowledgeConflictMapper {
                         @Param("ownerUserId") long ownerUserId);
 
     List<ConflictCandidateRow> candidates(@Param("principalKeys") List<String> principalKeys,
-                                         @Param("clearance") short clearance,
-                                         @Param("requireEdit") boolean requireEdit,
-                                         @Param("keywordPattern") String keywordPattern,
-                                         @Param("beforeId") Long beforeId,
-                                         @Param("limit") int limit);
+                                          @Param("clearance") short clearance,
+                                          @Param("requireEdit") boolean requireEdit,
+                                          @Param("keywordPattern") String keywordPattern,
+                                          @Param("beforeId") Long beforeId,
+                                          @Param("limit") int limit);
+
+    ConflictCandidateRow candidateByIdentity(
+            @Param("principalKeys")
+            List<String> principalKeys,
+            @Param("clearance")
+            short clearance,
+            @Param("requireEdit")
+            boolean requireEdit,
+            @Param("documentId")
+            long documentId,
+            @Param("versionId")
+            long versionId
+    );
 
     List<ConflictCheckEntity> listByOwner(@Param("ownerUserId") long ownerUserId,
                                           @Param("beforeId") Long beforeId,

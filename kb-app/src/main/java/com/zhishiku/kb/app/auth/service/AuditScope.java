@@ -127,6 +127,8 @@ public enum AuditScope {
     SEARCH_TERM_UPDATE("search-term"),
     SEARCH_CORRECTION_CREATE("search-correction"),
     SEARCH_CORRECTION_UPDATE("search-correction"),
+    KNOWLEDGE_GAP_TOPIC_CREATE("knowledge-gap-topic"),
+    KNOWLEDGE_GAP_TOPIC_UPDATE("knowledge-gap-topic"),
     ANSWER_CARD_CREATE("answer-card"),
     ANSWER_CARD_SAVE("answer-card"),
     ANSWER_CARD_SUBMIT("answer-card"),

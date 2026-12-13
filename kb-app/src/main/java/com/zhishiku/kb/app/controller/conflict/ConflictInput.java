@@ -58,12 +58,21 @@ final class ConflictInput {
 
     static ConflictRequests.CandidateQuery candidates(MultiValueMap<String, String> input) {
         var parameters = new QueryParameters(input, "role", "keyword", "cursor", "limit");
-        String role = parameters.exactText("role", 9);
+        ConflictSourceRole role = candidateRole(parameters.exactText("role", 9));
+        return new ConflictRequests.CandidateQuery(role, parameters.text("keyword", 100),
+                parameters.cursor(), parameters.limit());
+    }
+
+    static ConflictSourceRole fixedCandidateRole(MultiValueMap<String, String> input) {
+        var parameters = new QueryParameters(input, "role");
+        return candidateRole(parameters.exactText("role", 9));
+    }
+
+    private static ConflictSourceRole candidateRole(String role) {
         if (!"MAIN".equals(role) && !"REFERENCE".equals(role)) {
             throw invalid();
         }
-        return new ConflictRequests.CandidateQuery(ConflictSourceRole.valueOf(role), parameters.text("keyword", 100),
-                parameters.cursor(), parameters.limit());
+        return ConflictSourceRole.valueOf(role);
     }
 
     static UUID requestId(String value) {

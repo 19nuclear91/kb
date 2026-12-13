@@ -2,6 +2,7 @@ package com.zhishiku.kb.app.knowledgegap.model;
 
 import java.time.Instant;
 import java.util.UUID;
+import io.swagger.v3.oas.annotations.media.Schema;
 
 /** 本模块持久化投影；包含正文的行不得进入日志或通用审计。 */
 public final class KnowledgeGapRows {
@@ -46,7 +47,20 @@ public final class KnowledgeGapRows {
                           Long expectedVersion, String inputDigest) {
     }
 
-    public record Receipt(long gapId, long resultVersion, KnowledgeGapState state, UUID eventId,
-                          UUID solutionId, boolean replayed) {
+    @Schema(name = "KnowledgeGapReceipt", description = "问题创建或操作成功后的最小回执，不含问题描述或文档身份")
+    public record Receipt(
+            @Schema(description = "已创建问题单的精确整数身份", example = "11")
+            long gapId,
+            @Schema(description = "创建结果对应的问题工作流版本", example = "0")
+            long resultVersion,
+            @Schema(description = "创建后的状态；初次创建固定为 SUBMITTED")
+            KnowledgeGapState state,
+            @Schema(description = "创建事件UUID，仅用于回执核对，不包含问题正文")
+            UUID eventId,
+            @Schema(description = "方案操作身份；创建问题时为空")
+            UUID solutionId,
+            @Schema(description = "是否命中相同请求标识与载荷的幂等重放")
+            boolean replayed
+    ) {
     }
 }

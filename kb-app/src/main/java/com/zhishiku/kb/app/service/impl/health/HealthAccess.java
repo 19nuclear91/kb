@@ -3,6 +3,7 @@ package com.zhishiku.kb.app.service.impl.health;
 import com.zhishiku.kb.app.auth.model.Permission;
 import com.zhishiku.kb.app.auth.service.AdminQueryAccess;
 import com.zhishiku.kb.app.auth.service.PermissionService;
+import com.zhishiku.kb.app.auth.service.PermissionService.PrincipalHandle;
 import com.zhishiku.kb.app.query.QueryException;
 import com.zhishiku.kb.app.service.health.HealthFailure;
 import com.zhishiku.kb.app.space.service.SpaceQueryService;
@@ -19,7 +20,11 @@ public class HealthAccess {
     private final PermissionService permissions;
 
     public PermissionScope require(long spaceId) {
-        var actor = access.require(Permission.KNOWLEDGE_HEALTH_READ);
+        return requireContext(spaceId).viewScope();
+    }
+
+    public Context requireContext(long spaceId) {
+        PrincipalHandle actor = access.require(Permission.KNOWLEDGE_HEALTH_READ);
         var space = spaces.findManaged(actor, spaceId);
         if (space == null) {
             throw QueryException.missing();
@@ -30,6 +35,12 @@ public class HealthAccess {
         if (space.getArchived() == null) {
             throw HealthFailure.unavailable();
         }
-        return permissions.resolve(actor, PermissionService.PERM_VIEW);
+        return new Context(actor.userId(), permissions.resolve(actor, PermissionService.PERM_VIEW));
+    }
+
+    public record Context(
+            long actorUserId,
+            PermissionScope viewScope
+    ) {
     }
 }

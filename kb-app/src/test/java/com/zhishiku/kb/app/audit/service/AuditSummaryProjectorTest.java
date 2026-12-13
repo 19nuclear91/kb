@@ -103,6 +103,8 @@ class AuditSummaryProjectorTest {
                         "{\"correctionId\":1,\"targetTermId\":2,\"version\":0,\"enabled\":true,\"dictionaryRevision\":1,\"changedFields\":[\"wrongExpression\"],\"wrongExpression\":\"private-expression\"}";
                 case SEARCH_CORRECTION_UPDATE ->
                         "{\"correctionId\":1,\"targetTermId\":2,\"version\":1,\"enabled\":false,\"dictionaryRevision\":2,\"changedFields\":[\"enabled\"],\"wrongExpression\":\"private-expression\"}";
+                case KNOWLEDGE_GAP_TOPIC_CREATE, KNOWLEDGE_GAP_TOPIC_UPDATE ->
+                        "{\"topicId\":1,\"enabled\":true,\"version\":1,\"nameChanged\":true,\"name\":\"private-name\"}";
                 case PARSE_DEAD_LETTER_QUERY, PARSE_DEAD_LETTER_REPLAY ->
                         "{\"status\":\"REPLAYED\",\"reason\":\"private-reason\"}";
                 case ANSWER_CARD_CREATE, ANSWER_CARD_SAVE, ANSWER_CARD_SUBMIT, ANSWER_CARD_APPROVE,

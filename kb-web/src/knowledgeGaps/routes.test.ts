@@ -57,11 +57,12 @@ it('AI 关闭且无管理权限仍可直达本人列表；不依赖空间/身份
   expect(screen.queryByRole('button', { name: '分派给我' })).toBeNull();
 });
 
-it('新建和详情支持直接访问，初始化不创建、不读旧聊天，合法 ID 保持精确', async () => {
+it('新建和详情支持直接访问，初始化只读范围候选且不创建、不读旧聊天，合法 ID 保持精确', async () => {
   const newPage = harness('/knowledge-gaps/new');
   expect(await screen.findByRole('heading', { name: '提出知识需求' })).toBeTruthy();
   expect(await screen.findByRole('textbox', { name: '明确分享的描述' })).toBeTruthy();
-  expect(gapCalls(newPage.transport)).toHaveLength(0);
+  expect(gapCalls(newPage.transport).map(([path]) => path)).toEqual(['/api/knowledge-gaps/scope-spaces']);
+  expect(gapCalls(newPage.transport)[0][1].method).toBe('POST');
   newPage.view.unmount();
   const h = harness('/knowledge-gaps/9223372036854775807');
   expect(await screen.findByText('明确分享的描述')).toBeTruthy();

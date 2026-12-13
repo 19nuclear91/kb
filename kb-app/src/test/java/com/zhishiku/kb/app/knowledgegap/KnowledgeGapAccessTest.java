@@ -90,6 +90,19 @@ class KnowledgeGapAccessTest {
     }
 
     @Test
+    void classificationCandidatesRequireAssignOrHandleRatherThanReadOrDirectoryManagement() {
+        when(roles.findUserPermissions(7)).thenReturn(List.of("knowledge:gap:assign"));
+        access.requireClassificationEligibility(permissions.principalOf(7));
+        when(roles.findUserPermissions(7)).thenReturn(List.of("knowledge:gap:handle"));
+        access.requireClassificationEligibility(permissions.principalOf(7));
+
+        for (String code : List.of("knowledge:gap:read", "knowledge:gap:topic:manage", "ROLE_ADMIN")) {
+            when(roles.findUserPermissions(7)).thenReturn(List.of(code));
+            assertStatus(403, () -> access.requireClassificationEligibility(permissions.principalOf(7)));
+        }
+    }
+
+    @Test
     void onlyReporterConfirmsAndReadQualificationDoesNotSubstituteHandling() {
         var awaiting = gap(8, 7L, KnowledgeGapState.AWAITING_CONFIRMATION);
         when(roles.findUserPermissions(7)).thenReturn(Permission.codes());

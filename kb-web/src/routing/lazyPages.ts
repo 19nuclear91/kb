@@ -20,6 +20,7 @@ export const KnowledgeGapNewPage = lazyPage(() => import('../pages/KnowledgeGapN
 export const KnowledgeGapDetailPage = lazyPage(() => import('../pages/KnowledgeGapDetailPage.vue'));
 export const KnowledgeGapQueuePage = lazyPage(() => import('../admin/KnowledgeGapQueuePage.vue'));
 export const KnowledgeGapReceptionPage = lazyPage(() => import('../admin/KnowledgeGapReceptionPage.vue'));
+export const KnowledgeGapTopicsPage = lazyPage(() => import('../admin/KnowledgeGapTopicsPage.vue'));
 export const AssistantPage = lazyPage(() => import('../pages/AssistantPage.vue'));
 export const UsersPage = lazyPage(() => import('../admin/UsersPage.vue'));
 export const DepartmentsPage = lazyPage(() => import('../admin/DepartmentsPage.vue'));

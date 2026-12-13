@@ -4,7 +4,8 @@ import { gapCategories, gapSources, type ExactInteger, type GapCategory, type Ga
 
 type Target = { gapId: string; expectedVersion: ExactInteger };
 export type GapSubmission =
-  | { action: 'create'; category: GapCategory; description: string; source: GapSource; shareAcknowledged: boolean }
+  | { action: 'create'; category: GapCategory; description: string; source: GapSource; shareAcknowledged: boolean;
+      spaceId?: string | null; documentId?: string | null }
   | (Target & { action: 'assign'; assigneeUserId: string })
   | (Target & { action: 'note'; text: string })
   | (Target & { action: 'return' | 'withdraw' | 'close'; reason: string })
@@ -24,9 +25,12 @@ export function gapIntent(input: GapSubmission): GapIntent {
   let target: string | null = null, version: bigint | null = null, solutionId: string | null = null;
   let path = '/api/knowledge-gaps', body: Record<string, unknown>;
   if (action === 'create') {
-    if (!gapKeys(input, ['action', 'category', 'description', 'source', 'shareAcknowledged']) || input.shareAcknowledged !== true
+    if (!gapKeys(input, ['action', 'category', 'description', 'source', 'shareAcknowledged'], ['spaceId', 'documentId']) || input.shareAcknowledged !== true
       || !gapCategories.includes(input.category) || !gapSources.includes(input.source)) throw new ApiError(400);
+    if ((input.documentId != null && input.spaceId == null)) throw new ApiError(400);
     body = { category: input.category, description: gapText(input.description, 4000), source: input.source, shareAcknowledged: true };
+    if (input.spaceId != null) body.spaceId = BigInt(gapId(input.spaceId));
+    if (input.documentId != null) body.documentId = BigInt(gapId(input.documentId));
   } else {
     if (!['assign', 'note', 'return', 'solution', 'confirm', 'reject-solution', 'withdraw', 'close'].includes(action)) throw new ApiError(400);
     target = gapId(input.gapId); version = gapVersion(input.expectedVersion);

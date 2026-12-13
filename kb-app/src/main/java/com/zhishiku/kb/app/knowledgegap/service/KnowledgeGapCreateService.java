@@ -16,13 +16,15 @@ import java.util.UUID;
 @Service
 public class KnowledgeGapCreateService {
     private final KnowledgeGapAccess access;
+    private final KnowledgeGapScopeAccess scopes;
     private final KnowledgeGapMapper mapper;
     private final KnowledgeGapCommandService commands;
     private final KnowledgeGapEventService events;
 
-    public KnowledgeGapCreateService(KnowledgeGapAccess access, KnowledgeGapMapper mapper,
+    public KnowledgeGapCreateService(KnowledgeGapAccess access, KnowledgeGapScopeAccess scopes, KnowledgeGapMapper mapper,
                                      KnowledgeGapCommandService commands, KnowledgeGapEventService events) {
         this.access = access;
+        this.scopes = scopes;
         this.mapper = mapper;
         this.commands = commands;
         this.events = events;
@@ -40,6 +42,7 @@ public class KnowledgeGapCreateService {
             if (!Objects.equals(mapper.lockActorGuard(actor.userId()), actor.userId())) {
                 throw KnowledgeGapFailures.unavailable();
             }
+            scopes.requireReadableScope(actor, input);
             long open = mapper.countOpen(actor.userId());
             if (open < 0) {
                 throw KnowledgeGapFailures.unavailable();

@@ -57,6 +57,16 @@ class KnowledgeGapInputTest {
         for (String number : List.of("0", "101", "1.0", "\"20\"", "null")) {
             assertStatus(400, () -> KnowledgeGapInput.search(stream("{\"limit\":" + number + "}")));
         }
+        var scoped = KnowledgeGapInput.create(stream("{\"category\":\"OTHER\",\"description\":\"问题\","
+                + "\"source\":\"MANUAL\",\"shareAcknowledged\":true,"
+                + "\"spaceId\":9007199254740993,\"documentId\":9007199254740995}"));
+        assertThat(scoped.spaceId()).isEqualTo(9007199254740993L);
+        assertThat(scoped.documentId()).isEqualTo(9007199254740995L);
+        for (String fields : List.of("\"spaceId\":0", "\"spaceId\":1.0", "\"documentId\":-1",
+                "\"documentId\":1", "\"spaceId\":1,\"documentId\":9223372036854775808")) {
+            assertStatus(400, () -> KnowledgeGapInput.create(stream("{\"category\":\"OTHER\",\"description\":\"问题\","
+                    + "\"source\":\"MANUAL\",\"shareAcknowledged\":true," + fields + "}")));
+        }
     }
 
     @Test
@@ -122,7 +132,7 @@ class KnowledgeGapInputTest {
 
     private static Stream<Parser> parsers() {
         return Stream.of(new Parser("create", KnowledgeGapInput::create,
-                        "{\"category\":\"OTHER\",\"description\":\"分享描述\",\"source\":\"MANUAL\",\"shareAcknowledged\":true}"),
+                        "{\"category\":\"OTHER\",\"description\":\"分享描述\",\"source\":\"MANUAL\",\"shareAcknowledged\":true,\"spaceId\":7,\"documentId\":9}"),
                 new Parser("assignment", KnowledgeGapInput::assignment, "{\"expectedVersion\":0,\"assigneeUserId\":8}"),
                 new Parser("note", KnowledgeGapInput::note, "{\"expectedVersion\":1,\"text\":\"说明\"}"),
                 new Parser("reason", KnowledgeGapInput::reason, "{\"expectedVersion\":1,\"reason\":\"原因\"}"),

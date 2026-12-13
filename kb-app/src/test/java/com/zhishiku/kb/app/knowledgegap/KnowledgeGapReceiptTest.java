@@ -86,6 +86,19 @@ class KnowledgeGapReceiptTest {
     }
 
     @Test
+    void creationDigestIncludesTheOptionalFixedScope() {
+        var unbound = creation("描述");
+        service.claim(actor, KnowledgeGapAction.CREATE, null, null, unbound, "scope-binding");
+        service.complete("scope-binding", new KnowledgeGapRows.Receipt(11, 0, KnowledgeGapState.SUBMITTED,
+                eventId, null, false));
+
+        var scoped = new KnowledgeGapInputs.Creation(KnowledgeGapCategory.OTHER, "描述",
+                KnowledgeGapSource.MANUAL, true, 7L, 9L);
+        assertStatus(409, () -> service.claim(actor, KnowledgeGapAction.CREATE, null, null, scoped, "scope-binding"));
+        verify(mapper, times(2)).claim(any());
+    }
+
+    @Test
     void changedActorActionTargetExpectedVersionOrPayloadConflictsWithoutReturningReceipt() {
         var payload = new KnowledgeGapInputs.Assignment(1, 9);
         service.claim(actor, KnowledgeGapAction.ASSIGN, 11L, 1L, payload, "bound");

@@ -3,7 +3,8 @@ import { ApiError } from '../api';
 import { GAP_CURSOR, gapId, gapKeys, gapText, gapUnicode, gapUuid, gapVersion } from './input';
 import { gapCategories, gapEvents, gapSources, gapStates, gapTerminal, type GapCapabilities, type GapDetail,
   type GapDocument, type GapEntry, type GapEntryKind, type GapHistoryItem, type GapItem, type GapPage,
-  type GapParticipant, type GapReceipt } from './types';
+  type GapParticipant, type GapReceipt, type GapScopeDocument, type GapScopeSpace, type GapTopic, type GapTopicCatalogReceipt,
+  type GapTopicClassificationReceipt, type GapTopicHistoryItem, type GapTopicHistoryPage, type GapTopicReference } from './types';
 import type { GapIntent } from './intents';
 
 const itemKeys = ['gapId', 'category', 'source', 'state', 'version', 'reporter', 'assignee', 'needsReassignment', 'createdAt', 'updatedAt'];
@@ -50,6 +51,71 @@ export function gapParticipant(value: unknown): GapParticipant {
 export function gapDocument(value: unknown): GapDocument {
   require(gapKeys(value, ['documentId', 'versionId', 'title']) && typeof value.title === 'string');
   return { documentId: id(value.documentId), versionId: id(value.versionId), title: gapUnicode(value.title) };
+}
+export function gapScopeSpace(value: unknown): GapScopeSpace {
+  require(gapKeys(value, ['spaceId', 'name']) && typeof value.name === 'string');
+  return { spaceId: id(value.spaceId), name: gapUnicode(value.name) };
+}
+export function gapScopeDocument(value: unknown): GapScopeDocument {
+  require(gapKeys(value, ['documentId', 'title']) && typeof value.title === 'string');
+  return { documentId: id(value.documentId), title: gapUnicode(value.title) };
+}
+function topicReference(value: unknown): GapTopicReference {
+  require(gapKeys(value, ['topicId', 'name', 'enabled']) && typeof value.enabled === 'boolean');
+  return { topicId: id(value.topicId), name: topicName(value.name), enabled: value.enabled };
+}
+export function gapTopic(value: unknown): GapTopic {
+  require(gapKeys(value, ['topicId', 'name', 'enabled', 'version', 'createdAt', 'updatedAt']) && typeof value.enabled === 'boolean');
+  const createdAt = timestamp(value.createdAt), updatedAt = timestamp(value.updatedAt);
+  require(Date.parse(updatedAt) >= Date.parse(createdAt));
+  return { topicId: id(value.topicId), name: topicName(value.name), enabled: value.enabled,
+    version: integer(value.version), createdAt, updatedAt };
+}
+export function gapTopicReceiptValue(value: unknown, expectedTopicId: string | null, expectedVersion: bigint,
+  status: number): GapTopicCatalogReceipt {
+  require(status === 200 || status === 201);
+  require(gapKeys(value, ['topicId', 'resultVersion', 'replayed']) && typeof value.replayed === 'boolean');
+  const topicId = id(value.topicId), resultVersion = integer(value.resultVersion);
+  require((expectedTopicId === null || topicId === expectedTopicId) && resultVersion === expectedVersion
+    && (status === 201 ? expectedTopicId === null && !value.replayed
+      : expectedTopicId === null ? value.replayed : true));
+  return { topicId, resultVersion, replayed: value.replayed };
+}
+function topicName(value: unknown): string {
+  const name = gapUnicode(value);
+  require(name === name.trim().normalize('NFC') && [...name].length >= 1 && [...name].length <= 64 && !/\p{Cc}/u.test(name));
+  return name;
+}
+function gapTopicHistoryItem(value: unknown): GapTopicHistoryItem {
+  require(gapKeys(value, ['revision', 'fromTopic', 'toTopic', 'actor', 'occurredAt']));
+  const revision = integer(value.revision);
+  require(revision > 0n && (value.fromTopic !== null || value.toTopic !== null));
+  const fromTopic = value.fromTopic === null ? null : topicReference(value.fromTopic);
+  const toTopic = value.toTopic === null ? null : topicReference(value.toTopic);
+  require(fromTopic === null || toTopic === null || fromTopic.topicId !== toTopic.topicId);
+  return { revision, fromTopic, toTopic, actor: gapParticipant(value.actor), occurredAt: timestamp(value.occurredAt) };
+}
+export function gapTopicHistoryValue(value: unknown, limit: number): GapTopicHistoryPage {
+  require(gapKeys(value, ['currentTopic', 'topicRevision', 'items', 'hasMore', 'nextCursor'])
+    && Array.isArray(value.items) && value.items.length <= limit && typeof value.hasMore === 'boolean');
+  const topicRevision = integer(value.topicRevision);
+  const items = value.items.map(gapTopicHistoryItem);
+  require(new Set(items.map(item => item.revision.toString())).size === items.length
+    && items.every((item, index) => index === 0 || items[index - 1].revision < item.revision));
+  require(value.hasMore ? typeof value.nextCursor === 'string' && GAP_CURSOR.test(value.nextCursor) && items.length > 0
+    : value.nextCursor === null);
+  return { currentTopic: value.currentTopic === null ? null : topicReference(value.currentTopic), topicRevision,
+    items, hasMore: value.hasMore, nextCursor: value.nextCursor as string | null };
+}
+export function gapTopicClassificationReceiptValue(value: unknown, gapId: string, topicId: string | null,
+  expectedTopicRevision: bigint, status: number): GapTopicClassificationReceipt {
+  require(status === 200 && gapKeys(value, ['gapId', 'topicId', 'topicRevision', 'changed', 'replayed'])
+    && typeof value.changed === 'boolean' && typeof value.replayed === 'boolean');
+  const resultGapId = id(value.gapId), resultTopicId = value.topicId === null ? null : id(value.topicId);
+  const topicRevision = integer(value.topicRevision);
+  require(resultGapId === gapId && resultTopicId === topicId
+    && topicRevision === expectedTopicRevision + (value.changed ? 1n : 0n));
+  return { gapId: resultGapId, topicId: resultTopicId, topicRevision, changed: value.changed, replayed: value.replayed };
 }
 function entry(value: unknown): GapEntry {
   require(gapKeys(value, ['entryId', 'position', 'kind', 'author', 'text', 'referenceState', 'reference', 'createdAt'])

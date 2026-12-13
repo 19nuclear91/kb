@@ -4,6 +4,7 @@ import com.zhishiku.kb.app.auth.model.Permission;
 import com.zhishiku.kb.app.auth.service.PermissionService;
 import com.zhishiku.kb.app.auth.service.PermissionService.PrincipalHandle;
 import com.zhishiku.kb.app.query.QueryException;
+import com.zhishiku.kb.app.query.QueryParameters;
 import com.zhishiku.kb.app.space.mapper.SpaceMapper;
 import com.zhishiku.kb.app.space.model.SpaceRecord;
 import com.zhishiku.kb.common.security.IdentityException;
@@ -11,8 +12,10 @@ import com.zhishiku.kb.common.security.PermissionScope;
 import com.zhishiku.kb.common.security.SpaceSummary;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 空间查询。
@@ -65,6 +68,60 @@ public class SpaceQueryService {
     public void requireManaged(PrincipalHandle handle, long spaceId) {
         if (findManaged(handle, spaceId) == null) {
             throw QueryException.missing();
+        }
+    }
+
+    /** 当前 view 范围内的有界候选；不包含仅有 manage 的空间。 */
+    @Transactional(readOnly = true, timeout = 5)
+    public List<SpaceRecord> readableCandidates(PrincipalHandle handle, String nameQuery, Long afterId, int fetch) {
+        handle.requireEnabled();
+        if (fetch < 1 || fetch > 101 || (afterId != null && afterId <= 0)) {
+            throw QueryException.invalid();
+        }
+        var view = permissionService.resolve(handle, PermissionService.PERM_VIEW);
+        List<Long> viewSpaceIds = view.visibleSpaceIdList();
+        if (viewSpaceIds.isEmpty()) {
+            return List.of();
+        }
+        var rows = mapper.readableCandidates(QueryParameters.like(nameQuery), afterId, fetch, viewSpaceIds);
+        if (rows == null || rows.size() > fetch) {
+            throw new QueryException(503, "空间候选暂不可用");
+        }
+        long previous = afterId == null ? 0 : afterId;
+        for (SpaceRecord row : rows) {
+            if (row == null || row.getId() == null || row.getId() <= previous
+                    || !viewSpaceIds.contains(row.getId()) || !Boolean.FALSE.equals(row.getArchived())
+                    || row.getName() == null) {
+                throw new QueryException(503, "空间候选暂不可用");
+            }
+            previous = row.getId();
+        }
+        return List.copyOf(rows);
+    }
+
+    /** 每次范围绑定前独立复核当前 view 与未归档状态。 */
+    @Transactional(readOnly = true, timeout = 5)
+    public void requireReadableUnarchived(PrincipalHandle handle, long spaceId) {
+        handle.requireEnabled();
+        if (spaceId <= 0) {
+            throw QueryException.invalid();
+        }
+        List<Long> viewSpaceIds = permissionService.resolve(handle, PermissionService.PERM_VIEW).visibleSpaceIdList();
+        if (!viewSpaceIds.contains(spaceId) || !Objects.equals(mapper.findReadableSpace(spaceId, viewSpaceIds), spaceId)) {
+            throw new QueryException(404, "空间不存在或当前不可访问");
+        }
+    }
+
+    /** 在创建事务中锁定空间行，避免核验后归档再提交范围绑定。 */
+    @Transactional(propagation = Propagation.MANDATORY, timeout = 5)
+    public void lockReadableUnarchived(PrincipalHandle handle, long spaceId) {
+        handle.requireEnabled();
+        if (spaceId <= 0) {
+            throw QueryException.invalid();
+        }
+        List<Long> viewSpaceIds = permissionService.resolve(handle, PermissionService.PERM_VIEW).visibleSpaceIdList();
+        if (!viewSpaceIds.contains(spaceId) || !Objects.equals(mapper.lockReadableSpace(spaceId, viewSpaceIds), spaceId)) {
+            throw new QueryException(404, "空间不存在或当前不可访问");
         }
     }
 

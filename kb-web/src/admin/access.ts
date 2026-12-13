@@ -20,11 +20,11 @@ export const perm = {
   auditRead: 'audit:read',
   aiUsageRead: 'ai:usage:read', aiAuditRead: 'ai:audit:read',
   operationsReportsRead: 'operations:reports:read',
-  healthRead: 'knowledge:health:read',
+  healthRead: 'knowledge:health:read', healthScan: 'knowledge:health:scan',
   tagRead: 'document:tag:read', tagWrite: 'document:tag:write',
   termRead: 'search:term:read', termWrite: 'search:term:write',
   answerCardWrite: 'answer:card:write', answerCardReview: 'answer:card:review',
-  gapRead: 'knowledge:gap:read', gapAssign: 'knowledge:gap:assign', gapHandle: 'knowledge:gap:handle', gapClose: 'knowledge:gap:close',
+  gapRead: 'knowledge:gap:read', gapAssign: 'knowledge:gap:assign', gapHandle: 'knowledge:gap:handle', gapClose: 'knowledge:gap:close', gapTopicManage: 'knowledge:gap:topic:manage',
 } as const;
 export const canOpenSpaces = (access: AdminAccess) => (access.spaceStatus === 'ready' && access.spaces.length > 0) || access.has(perm.spaceCreate) || access.has(perm.spaceManageAll);
 export const canWorkCards = (access: AdminAccess) => access.has(perm.answerCardWrite) || access.has(perm.answerCardReview);
@@ -47,4 +47,5 @@ export const adminNavigation = [
   { path: '/admin/document-tags', label: '全局标签', mark: 'A11', visible: (access: AdminAccess) => access.has(perm.tagRead) },
   { path: '/admin/documents', label: '文档管理面板', mark: 'A12', visible: canOpenDocuments },
   { path: '/admin/knowledge-gaps', label: '知识问题受理', mark: 'A14', visible: (access: AdminAccess) => access.has(perm.gapRead) },
+  { path: '/admin/knowledge-gap-topics', label: '问题主题目录', mark: 'A16', visible: (access: AdminAccess) => access.has(perm.gapTopicManage) },
 ] as const;

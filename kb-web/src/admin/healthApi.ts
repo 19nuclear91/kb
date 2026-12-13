@@ -19,11 +19,21 @@ export interface HealthReport {
   signal: HealthFilter; limit: number; counts: Record<typeof healthCountKeys[number], string>; affectedDocumentCount: string;
   items: HealthItem[]; hasMore: boolean; nextCursor: string | null;
 }
+export type HealthCoverageGrade = 'BROAD' | 'PARTIAL' | 'LIMITED';
+export interface HealthInsights {
+  definitionVersion: 'KNOWLEDGE_HEALTH_INSIGHTS_V1'; spaceId: string; asOf: string; asOfDate: string;
+  businessTimeZone: string; topicWindow: { fromDate: string; throughDate: string; days: 90 };
+  topicCatalogRevision: string;
+  score: { status: 'AVAILABLE' | 'NO_EVALUABLE_SIGNAL'; value: number | null;
+    applicabilityCoverage: HealthCoverageGrade | null; explanation: string };
+  topics: Array<{ topicId: string; name: string; enabled: boolean; questionCount: string; openQuestionCount: string }>;
+}
 export class HealthError extends ApiError {
-  constructor(status: number, public readonly reason?: 'SPACE_ARCHIVED' | 'RADAR_DATE_CHANGED') {
+  constructor(status: number, public readonly reason?: 'SPACE_ARCHIVED' | 'RADAR_DATE_CHANGED' | 'NOT_FOUND') {
     super(status);
     if (reason === 'SPACE_ARCHIVED') this.message = '空间已归档，诊断暂停。';
     if (reason === 'RADAR_DATE_CHANGED') this.message = '业务日期已变化，请从首页重新查询。';
+    if (reason === 'NOT_FOUND') this.message = '目标不可访问。';
   }
 }
 const broken = (): never => { throw new ApiError(503); };
@@ -135,4 +145,87 @@ export async function healthReport(session: Session, spaceId: string, filter: He
     if (report.items.length !== Number(count > 20n ? 20n : count) || report.hasMore !== (count > 20n)) broken();
   }
   return report;
+}
+
+export function parseHealthInsights(value: unknown, spaceId: string): HealthInsights {
+  const row = object(value);
+  shape(row, ['definitionVersion', 'spaceId', 'asOf', 'asOfDate', 'businessTimeZone', 'topicWindow',
+    'topicCatalogRevision', 'score', 'topics']);
+  if (row.definitionVersion !== 'KNOWLEDGE_HEALTH_INSIGHTS_V1' || integer(row.spaceId, true) !== spaceId) broken();
+  const asOf = text(row.asOf), asOfDate = date(row.asOfDate), businessTimeZone = text(row.businessTimeZone);
+  if (!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:0\d|1[0-7]):[0-5]\d|[+-]18:00)$/.test(asOf)
+      || !Number.isFinite(Date.parse(asOf))) broken();
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: businessTimeZone, year: 'numeric', month: '2-digit', day: '2-digit' })
+      .formatToParts(new Date(asOf));
+    const part = (type: string) => parts.find(item => item.type === type)?.value;
+    if (`${part('year')}-${part('month')}-${part('day')}` !== asOfDate) broken();
+  } catch { return broken(); }
+
+  const window = object(row.topicWindow);
+  shape(window, ['fromDate', 'throughDate', 'days']);
+  const fromDate = date(window.fromDate), throughDate = date(window.throughDate);
+  if (window.days !== 90 || throughDate !== asOfDate
+      || days(throughDate) - days(fromDate) !== 89) broken();
+  const topicCatalogRevision = integer(row.topicCatalogRevision);
+
+  const scoreRow = object(row.score);
+  shape(scoreRow, ['status', 'value', 'applicabilityCoverage', 'explanation']);
+  const rawStatus = scoreRow.status;
+  const status: HealthInsights['score']['status'] = rawStatus === 'AVAILABLE' || rawStatus === 'NO_EVALUABLE_SIGNAL'
+    ? rawStatus : broken();
+  const coverage = scoreRow.applicabilityCoverage;
+  if (coverage !== null && !['BROAD', 'PARTIAL', 'LIMITED'].includes(text(coverage))) broken();
+  let score: number | null = null;
+  const rawScore = scoreRow.value;
+  if (typeof rawScore === 'number') {
+    if (!Number.isFinite(rawScore) || rawScore < 0 || rawScore > 100
+        || Math.round(rawScore * 10) / 10 !== rawScore) broken();
+    score = rawScore;
+  } else if (rawScore !== null) {
+    return broken();
+  }
+  if ((status === 'AVAILABLE') !== (score !== null)
+      || (status === 'AVAILABLE') !== (coverage !== null)) broken();
+  const explanation = text(scoreRow.explanation);
+  if (!explanation || [...explanation].length > 300 || /\p{Cc}/u.test(explanation)) broken();
+
+  const rawTopics: unknown[] = Array.isArray(row.topics) ? row.topics : broken();
+  const topics: HealthInsights['topics'] = rawTopics.map((value: unknown): HealthInsights['topics'][number] => {
+    const topic = object(value);
+    shape(topic, ['topicId', 'name', 'enabled', 'questionCount', 'openQuestionCount']);
+    const topicId = integer(topic.topicId, true), name = text(topic.name);
+    if (!name || name !== name.trim().normalize('NFC') || [...name].length > 64 || /\p{Cc}/u.test(name)) broken();
+    const enabled = typeof topic.enabled === 'boolean' ? topic.enabled : broken();
+    const questionCount = integer(topic.questionCount), openQuestionCount = integer(topic.openQuestionCount);
+    if (BigInt(questionCount) < 3n || BigInt(openQuestionCount) > BigInt(questionCount)) broken();
+    return { topicId, name, enabled, questionCount, openQuestionCount };
+  });
+  if (new Set(topics.map(topic => topic.topicId)).size !== topics.length
+      || topics.some((topic, index) => index > 0 && BigInt(topic.questionCount) > BigInt(topics[index - 1].questionCount))) broken();
+  return { definitionVersion: 'KNOWLEDGE_HEALTH_INSIGHTS_V1', spaceId, asOf, asOfDate, businessTimeZone,
+    topicWindow: { fromDate, throughDate, days: 90 }, topicCatalogRevision, score: {
+      status, value: score, applicabilityCoverage: coverage as HealthCoverageGrade | null, explanation,
+    }, topics };
+}
+
+/** 单独读取洞察契约；与六类雷达 API 分别校验、分别失败，不提供部分响应。 */
+export async function healthInsights(session: Session, spaceId: string, signal: AbortSignal): Promise<HealthInsights> {
+  positiveId(spaceId);
+  const epoch = session.getSnapshot().epoch;
+  const response = await session.send(`/api/admin/spaces/${spaceId}/health-insights`, { signal }, false, false);
+  if (signal.aborted || epoch !== session.getSnapshot().epoch) {
+    void response.body?.cancel().catch(() => {});
+    throw new DOMException('请求已停止', 'AbortError');
+  }
+  if (!response.ok) {
+    const reason = response.headers.get('X-Kb-Health-Error');
+    await response.body?.cancel().catch(() => {});
+    const status = response.status === 405 || response.status === 404 && reason !== 'NOT_FOUND' ? 503 : response.status;
+    throw new HealthError(status, status === 409 && reason === 'SPACE_ARCHIVED' ? 'SPACE_ARCHIVED'
+      : status === 404 && reason === 'NOT_FOUND' ? 'NOT_FOUND' : undefined);
+  }
+  const value = await readJson<unknown>(response);
+  if (signal.aborted || epoch !== session.getSnapshot().epoch) throw new DOMException('请求已停止', 'AbortError');
+  return parseHealthInsights(value, spaceId);
 }

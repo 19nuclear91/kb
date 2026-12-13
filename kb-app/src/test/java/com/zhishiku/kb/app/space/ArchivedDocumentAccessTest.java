@@ -22,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ArchivedDocumentAccessTest {
     private Configuration configuration() throws Exception {
         var config = new Configuration();
-        for (String name : List.of("DocumentMapper", "SearchMapper")) {
+        for (String name : List.of("AuthorizationRules", "DocumentMapper", "SearchMapper")) {
             try (var input = getClass().getResourceAsStream("/mapper/" + name + ".xml")) {
                 new XMLMapperBuilder(input, config, name, config.getSqlFragments()).parse();
             }

@@ -29,7 +29,19 @@ async function connect(next: (path: string, options: RequestInit) => Response | 
   return { session, saved, transport, setIdentity(value: typeof me) { identity = value; } };
 }
 const showDetail = () => mountRouter(() => h(KnowledgeGapDetailPage), { path: `/knowledge-gaps/${target}` });
-const postCalls = (transport: ReturnType<typeof vi.fn>) => transport.mock.calls.filter(([, options]) => options.method === 'POST');
+const postCalls = (transport: ReturnType<typeof vi.fn>) => transport.mock.calls.filter(([path, options]) => options.method === 'POST'
+  && !String(path).includes('/scope-spaces'));
+
+async function chooseOption(label: string, option: string) {
+  if (!screen.queryByRole('option', { name: option })) {
+    await fireEvent.click(screen.getByRole('combobox', { name: label }));
+  }
+  await fireEvent.click(await screen.findByRole('option', { name: option }));
+}
+async function candidatesReady(transport: ReturnType<typeof vi.fn>, path: string) {
+  await waitFor(() => expect(transport.mock.calls.some(([called]) => called === path)).toBe(true));
+  await flushPromises();
+}
 
 it('切换目标取消旧读取，迟到描述不能进入新问题，也不能解除新请求隔离', async () => {
   const old = deferred<Response>();
@@ -135,6 +147,177 @@ it('刷新/重新挂载只丢弃本地未知创建绑定，不从存储、URL �
   view.unmount(); view = mountRouter(() => h(KnowledgeGapNewPage), { path: '/knowledge-gaps/new' }); await flushPromises();
   expect((screen.getByRole('textbox', { name: '明确分享的描述' }) as HTMLTextAreaElement).value).toBe('');
   expect(screen.queryByRole('button', { name: '按原内容重试' })).toBeNull(); expect(postCalls(transport)).toHaveLength(1);
+});
+
+it('空间和文档候选受控分页；切换空间清除文档选择并要求重新确认', async () => {
+  const { transport } = await connect(path => {
+    if (path === '/api/knowledge-gaps/scope-spaces') return response(page([
+      { spaceId: 11n, name: '空间甲' }, { spaceId: 12n, name: '空间乙' },
+    ]));
+    if (path.endsWith('/11/documents')) return response(page([{ documentId: 21n, title: '甲文档' }]));
+    if (path.endsWith('/12/documents')) return response(page([{ documentId: 22n, title: '乙文档' }]));
+    return response(receipt(), 201);
+  });
+  const view = mountRouter(() => h(KnowledgeGapNewPage), { path: '/knowledge-gaps/new' });
+  await screen.findByRole('combobox', { name: '提交空间' });
+  await candidatesReady(transport, '/api/knowledge-gaps/scope-spaces');
+  await chooseOption('提交空间', '空间甲');
+  await screen.findByRole('combobox', { name: '提交文档' });
+  await candidatesReady(transport, '/api/knowledge-gaps/scope-spaces/11/documents');
+  await chooseOption('提交文档', '甲文档');
+  await fireEvent.click(screen.getByRole('checkbox', { name: '我已预览并明确确认上述分享与保留范围' }));
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+
+  await chooseOption('提交空间', '空间乙');
+  await screen.findByText('当前选择：空间乙；提交后问题归属不可更改。');
+  await candidatesReady(transport, '/api/knowledge-gaps/scope-spaces/12/documents');
+  await fireEvent.click(screen.getByRole('combobox', { name: '提交文档' }));
+  await screen.findByRole('option', { name: '乙文档' });
+  expect(screen.queryByRole('option', { name: '甲文档' })).toBeNull();
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+  expect(transport.mock.calls.filter(([path]) => String(path).includes('/scope-spaces/')).map(([path]) => path))
+    .toContain('/api/knowledge-gaps/scope-spaces/12/documents');
+
+  await chooseOption('提交文档', '乙文档');
+  await fireEvent.update(screen.getByRole('textbox', { name: '明确分享的描述' }), '绑定空间乙的明确说明');
+  await fireEvent.click(screen.getByRole('checkbox', { name: '我已预览并明确确认上述分享与保留范围' }));
+  await fireEvent.click(screen.getByRole('button', { name: '提交问题' }));
+  await waitFor(() => expect(view.router.currentRoute.value.fullPath).toBe('/knowledge-gaps/9007199254740993'));
+  expect(postCalls(transport)).toHaveLength(1);
+  expect(postCalls(transport)[0][1].body).toBe('{"category":"OTHER","description":"绑定空间乙的明确说明","source":"MANUAL","shareAcknowledged":true,"spaceId":12,"documentId":22}');
+});
+
+it('切换空间会取消旧文档请求，迟到的旧空间候选不能进入新范围', async () => {
+  const oldDocuments = deferred<Response>();
+  const { transport } = await connect(path => {
+    if (path === '/api/knowledge-gaps/scope-spaces') return response(page([
+      { spaceId: 11n, name: '空间甲' }, { spaceId: 12n, name: '空间乙' },
+    ]));
+    if (path.endsWith('/11/documents')) return oldDocuments.promise;
+    if (path.endsWith('/12/documents')) return response(page([{ documentId: 22n, title: '乙空间文档' }]));
+    return response(page());
+  });
+  mountRouter(() => h(KnowledgeGapNewPage), { path: '/knowledge-gaps/new' });
+  await candidatesReady(transport, '/api/knowledge-gaps/scope-spaces');
+  await chooseOption('提交空间', '空间甲');
+  await waitFor(() => expect(transport.mock.calls.some(([path]) => path === '/api/knowledge-gaps/scope-spaces/11/documents')).toBe(true));
+  const oldSignal = transport.mock.calls.find(([path]) => path === '/api/knowledge-gaps/scope-spaces/11/documents')![1].signal!;
+
+  await chooseOption('提交空间', '空间乙');
+  await candidatesReady(transport, '/api/knowledge-gaps/scope-spaces/12/documents');
+  expect(oldSignal.aborted).toBe(true);
+  await chooseOption('提交文档', '乙空间文档');
+  expect(screen.getByText('当前关联：乙空间文档；仅保存文档身份，不保存正文或版本。')).toBeTruthy();
+
+  oldDocuments.resolve(response(page([{ documentId: 21n, title: '迟到的甲空间文档' }])));
+  await flushPromises();
+  expect(screen.queryByText('迟到的甲空间文档')).toBeNull();
+  expect(screen.queryByText(/当前关联：迟到的甲空间文档/)).toBeNull();
+});
+
+it('范围撤权响应清除空间与文档选择；重新确认后可明确提交未绑定问题', async () => {
+  let writeAttempt = 0;
+  const { transport } = await connect(path => {
+    if (path === '/api/knowledge-gaps/scope-spaces') return response(page([{ spaceId: 11n, name: '空间甲' }]));
+    if (path.endsWith('/11/documents')) return response(page([{ documentId: 21n, title: '甲文档' }]));
+    if (path === '/api/knowledge-gaps' && writeAttempt++ === 0) return new Response('private body', { status: 404 });
+    if (path === '/api/knowledge-gaps') return response(receipt(), 201);
+    return response(page());
+  });
+  const view = mountRouter(() => h(KnowledgeGapNewPage), { path: '/knowledge-gaps/new' });
+  await candidatesReady(transport, '/api/knowledge-gaps/scope-spaces');
+  await chooseOption('提交空间', '空间甲');
+  await candidatesReady(transport, '/api/knowledge-gaps/scope-spaces/11/documents');
+  await chooseOption('提交文档', '甲文档');
+  await fireEvent.update(screen.getByRole('textbox', { name: '明确分享的描述' }), '资格变化后重新确认');
+  await fireEvent.click(screen.getByRole('checkbox', { name: '我已预览并明确确认上述分享与保留范围' }));
+  await fireEvent.click(screen.getByRole('button', { name: '提交问题' }));
+  await screen.findByText(/空间或文档资格可能已变化/);
+  expect(screen.queryByRole('combobox', { name: '提交文档' })).toBeNull();
+  expect(screen.getByText('分享确认范围：未绑定空间。已分享的问题记录会按说明保留。')).toBeTruthy();
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+
+  await fireEvent.click(screen.getByRole('checkbox', { name: '我已预览并明确确认上述分享与保留范围' }));
+  await fireEvent.click(screen.getByRole('button', { name: '提交问题' }));
+  await waitFor(() => expect(view.router.currentRoute.value.fullPath).toBe('/knowledge-gaps/9007199254740993'));
+  const createCalls = postCalls(transport).filter(([path]) => path === '/api/knowledge-gaps');
+  expect(createCalls).toHaveLength(2);
+  expect(createCalls[1][1].body).toBe('{"category":"OTHER","description":"资格变化后重新确认","source":"MANUAL","shareAcknowledged":true}');
+  expect(String(createCalls[0][1].body)).toContain('"documentId":21');
+});
+
+it('范围变更后的未知提交必须先显式放弃旧意图，新范围使用新的请求标识', async () => {
+  let writeAttempt = 0;
+  const { transport } = await connect(path => {
+    if (path === '/api/knowledge-gaps/scope-spaces') return response(page([
+      { spaceId: 11n, name: '空间甲' }, { spaceId: 12n, name: '空间乙' },
+    ]));
+    if (path === '/api/knowledge-gaps') {
+      if (writeAttempt++ === 0) return new Response(null, { status: 503 });
+      return response(receipt(), 201);
+    }
+    return response(page());
+  });
+  const view = mountRouter(() => h(KnowledgeGapNewPage), { path: '/knowledge-gaps/new' });
+  await candidatesReady(transport, '/api/knowledge-gaps/scope-spaces');
+  await chooseOption('提交空间', '空间甲');
+  await fireEvent.update(screen.getByRole('textbox', { name: '明确分享的描述' }), '空间甲的提交说明');
+  await fireEvent.click(screen.getByRole('checkbox', { name: '我已预览并明确确认上述分享与保留范围' }));
+  await fireEvent.click(screen.getByRole('button', { name: '提交问题' }));
+  await screen.findByText(/提交结果待核对/);
+  expect(postCalls(transport)).toHaveLength(1);
+
+  await chooseOption('提交空间', '空间乙');
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByRole('button', { name: '提交问题' }) as HTMLButtonElement).disabled).toBe(true);
+  await fireEvent.click(screen.getByRole('button', { name: '放弃原提交意图' }));
+  await fireEvent.update(screen.getByRole('textbox', { name: '明确分享的描述' }), '空间乙的新提交说明');
+  await fireEvent.click(screen.getByRole('checkbox', { name: '我已预览并明确确认上述分享与保留范围' }));
+  await fireEvent.click(screen.getByRole('button', { name: '提交问题' }));
+  await waitFor(() => expect(view.router.currentRoute.value.fullPath).toBe('/knowledge-gaps/9007199254740993'));
+
+  const createCalls = postCalls(transport).filter(([path]) => path === '/api/knowledge-gaps');
+  expect(createCalls).toHaveLength(2);
+  expect(createCalls[0][1].body).toContain('"spaceId":11');
+  expect(createCalls[1][1].body).toContain('"spaceId":12');
+  expect(new Headers(createCalls[0][1].headers).get('X-Request-Id'))
+    .not.toBe(new Headers(createCalls[1][1].headers).get('X-Request-Id'));
+});
+
+it('换号后卸载旧范围和未知创建意图，并只读取新身份的候选', async () => {
+  let identity = me;
+  const { session, transport, setIdentity } = await connect(path => {
+    if (path === '/api/knowledge-gaps/scope-spaces') return response(page([
+      { spaceId: identity.user.userId === '1' ? 11n : 12n, name: identity.user.userId === '1' ? '旧身份空间' : '新身份空间' },
+    ]));
+    if (path.endsWith('/documents')) return response(page([{ documentId: 21n, title: '旧身份文档' }]));
+    if (path === '/api/knowledge-gaps') return new Response(null, { status: 503 });
+    return response(page());
+  });
+  const view = mountRouter(() => h(KnowledgeGapNewPage), { path: '/knowledge-gaps/new' });
+  await candidatesReady(transport, '/api/knowledge-gaps/scope-spaces');
+  await chooseOption('提交空间', '旧身份空间');
+  await candidatesReady(transport, '/api/knowledge-gaps/scope-spaces/11/documents');
+  await chooseOption('提交文档', '旧身份文档');
+  await fireEvent.update(screen.getByRole('textbox', { name: '明确分享的描述' }), '仅旧身份的草稿');
+  await fireEvent.click(screen.getByRole('checkbox', { name: '我已预览并明确确认上述分享与保留范围' }));
+  await fireEvent.click(screen.getByRole('button', { name: '提交问题' }));
+  await screen.findByText(/提交结果待核对/);
+  expect(postCalls(transport)).toHaveLength(1);
+
+  identity = { ...me, user: { ...me.user, userId: '2' } };
+  setIdentity(identity);
+  await session.refresh();
+  await waitFor(() => expect(transport.mock.calls.filter(([path]) => path === '/api/knowledge-gaps/scope-spaces')).toHaveLength(2));
+  await flushPromises();
+  await fireEvent.click(screen.getByRole('combobox', { name: '提交空间' }));
+  await screen.findByRole('option', { name: '新身份空间' });
+  expect(screen.queryByRole('option', { name: '旧身份空间' })).toBeNull();
+  expect(screen.queryByText('旧身份文档')).toBeNull();
+  expect((screen.getByRole('textbox', { name: '明确分享的描述' }) as HTMLTextAreaElement).value).toBe('');
+  expect(screen.queryByRole('button', { name: '按原内容重试' })).toBeNull();
+  expect(postCalls(transport)).toHaveLength(1);
+  view.unmount();
 });
 
 it('描述、说明和标签仅纯文本显示，不执行脚本、HTML 或加载远程图片', async () => {

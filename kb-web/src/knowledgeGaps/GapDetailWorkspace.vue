@@ -16,6 +16,7 @@ import GapHistoryList from './GapHistoryList.vue';
 import GapProcessingForm from './GapProcessingForm.vue';
 import GapLifecycleActions from './GapLifecycleActions.vue';
 import GapReceptionActions from './GapReceptionActions.vue';
+import GapTopicClassification from './GapTopicClassification.vue';
 
 const props = withDefaults(defineProps<{ gapId: string; reception?: boolean }>(), { reception: false });
 const auth = useSession(), access = useAdminAccess();
@@ -42,7 +43,7 @@ watch([() => access.status, () => access.permissionFactsKey], () => {
 function reload() { commands.clear(); notice.value = ''; if (inaccessible.value) inaccessible.value = false; else resource.reload(); }
 function confirmed() { commands.clear(); notice.value = '操作已提交，正在重读当前问题事实；不代表通知已送达。'; resource.reload(); }
 function rejected(status: number) {
-  if (status === 409) { commands.clear(); notice.value = '问题、方案或候选已变化，已清理旧输入，请重读后重新确认。'; resource.reload(); }
+  if (status === 409) { commands.clear(); notice.value = '问题、主题分类、方案或候选已变化，已清理旧输入，请重读后重新确认。'; resource.reload(); }
   else if (status === 404) { commands.clear(); notice.value = '当前问题不可访问，已清理旧内容，请由当前合格人员核对。'; inaccessible.value = true; }
   else if (status === 403) { commands.clear(); void auth.session.refresh(); }
 }
@@ -69,6 +70,10 @@ function rejected(status: number) {
       <GapReceptionActions v-if="reception && (resource.data.capabilities.assign || resource.data.capabilities.close)" :detail="resource.data" :commands="commands" @confirmed="confirmed" @rejected="rejected" />
       <GapLifecycleActions v-if="!gapTerminal(resource.data.state)" :detail="resource.data" :commands="commands" @confirmed="confirmed" @rejected="rejected" />
       <GapProcessingForm v-if="resource.data.capabilities.note || resource.data.capabilities.submitSolution" :detail="resource.data" :commands="commands" @confirmed="confirmed" @rejected="rejected" />
+      <GapTopicClassification v-if="reception || (resource.data.assignee?.userId === auth.state.me?.user.userId && access.has('knowledge:gap:handle'))"
+        :gap-id="resource.data.gapId" :state="resource.data.state" :version="resource.data.version"
+        :assignee-id="resource.data.assignee?.userId ?? null" :can-assign="resource.data.capabilities.assign"
+        :reception="reception" @inaccessible="rejected" />
       <GapHistoryList :gap-id="resource.data.gapId" @reference-denied="reload" @inaccessible="rejected" />
     </template>
   </section>

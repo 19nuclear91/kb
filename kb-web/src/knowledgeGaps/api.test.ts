@@ -2,10 +2,13 @@ import { expect, it, vi } from 'vitest';
 import { ApiError, encodeJson } from '../api';
 import { Session } from '../session';
 import { storage } from '../test/fixtures';
-import { gapAssignees, gapDetail, gapDocuments, gapHistory, gapList, gapPaths, gapQueue, gapWrite } from './api';
+import { gapAssignees, gapDetail, gapDocuments, gapHistory, gapList, gapPaths, gapQueue, gapScopeDocuments, gapScopeSpaces,
+  gapTopicCandidates, gapTopicCatalog, gapTopicClassify, gapTopicCreate, gapTopicHistory, gapTopicRename,
+  gapTopicSetEnabled, gapWrite } from './api';
 import { gapIntent, type GapIntent, type GapSubmission } from './intents';
 import { gapId, gapRequestId, gapText, gapTextLength, gapUuid, gapVersion } from './input';
-import { capabilities, detail, entry, eventId, history, item, page, participant, ready, receipt, response, signal, solutionId } from './testSupport';
+import { capabilities, detail, entry, eventId, history, item, page, participant, ready, receipt, response, signal, solutionId,
+  topic, topicHistoryItem, topicHistoryPage, topicReceipt } from './testSupport';
 
 const target = '9007199254740993';
 const create: GapSubmission = { action: 'create', category: 'MISSING_KNOWLEDGE', description: '明确分享', source: 'MANUAL', shareAcknowledged: true };
@@ -17,6 +20,8 @@ it('全部读路径固定且只允许有界非敏感参数，名称只走候选 
   expect(gapPaths.queue({ status: 'CLOSED' })).toBe('/api/admin/knowledge-gaps?limit=20&status=CLOSED');
   expect(gapPaths.detail(target)).toBe(`/api/knowledge-gaps/${target}`);
   expect(gapPaths.history(target, { cursor: 'abc' })).toBe(`/api/knowledge-gaps/${target}/history?limit=20&cursor=abc`);
+  expect(gapPaths.scopeSpaces()).toBe('/api/knowledge-gaps/scope-spaces');
+  expect(gapPaths.scopeDocuments(target)).toBe(`/api/knowledge-gaps/scope-spaces/${target}/documents`);
   const { session, transport } = await ready(() => response(page([participant(2n)])));
   expect((await gapAssignees(session, target, { nameQuery: '  候选名称  ', cursor: 'abc', limit: 3 }, signal)).items[0].userId).toBe('2');
   const [path, options] = transport.mock.calls[0];
@@ -25,6 +30,88 @@ it('全部读路径固定且只允许有界非敏感参数，名称只走候选 
   expect(options.body).toBe('{"nameQuery":"候选名称","limit":3,"cursor":"abc"}');
   expect(new Headers(options.headers).has('X-Request-Id')).toBe(false);
   expect(path).not.toContain('候选');
+});
+
+it('主题候选、分类历史和分类写入使用独立修订及严格端点', async () => {
+  expect(gapPaths.topicCandidates()).toBe('/api/knowledge-gaps/topics');
+  expect(gapPaths.topicHistory(target)).toBe(`/api/knowledge-gaps/${target}/topic-history?limit=20`);
+  expect(gapPaths.topicHistory(target, { limit: 5, cursor: 'abc_-' }))
+    .toBe(`/api/knowledge-gaps/${target}/topic-history?limit=5&cursor=abc_-`);
+  expect(gapPaths.topicClassification(target)).toBe(`/api/knowledge-gaps/${target}/topic`);
+  const { session, transport } = await ready(path => {
+    if (path.endsWith('/topics')) return response([topic({ topicId: 9223372036854775807n })]);
+    if (path.includes('/topic-history')) return response(topicHistoryPage({ topicRevision: 4n,
+      items: [topicHistoryItem({ revision: 3n })] }));
+    return response(topicReceipt({ topicRevision: 5n }));
+  });
+  const candidates = await gapTopicCandidates(session, signal);
+  expect(candidates[0].topicId).toBe('9223372036854775807');
+  const historyPage = await gapTopicHistory(session, target, { limit: 5, cursor: 'abc_-' }, signal);
+  expect(historyPage.topicRevision).toBe(4n);
+  expect(historyPage.items[0].revision).toBe(3n);
+  const result = await gapTopicClassify(session, target, '17', 4n, eventId, signal);
+  expect(result).toMatchObject({ gapId: target, topicId: '17', topicRevision: 5n, changed: true, replayed: false });
+  expect(transport.mock.calls[0][0]).toBe('/api/knowledge-gaps/topics');
+  expect(transport.mock.calls[1][0]).toBe(`/api/knowledge-gaps/${target}/topic-history?limit=5&cursor=abc_-`);
+  expect(transport.mock.calls[2][0]).toBe(`/api/knowledge-gaps/${target}/topic`);
+  expect(transport.mock.calls[2][1].method).toBe('PATCH');
+  expect(transport.mock.calls[2][1].body).toBe('{"topicId":17,"expectedTopicRevision":4}');
+  expect(new Headers(transport.mock.calls[2][1].headers).get('X-Request-Id')).toBe(eventId);
+  expect(transport.mock.calls[2][1].body).not.toContain('expectedVersion');
+});
+
+it('全局主题目录只使用独立管理端点并绑定幂等请求与预期版本', async () => {
+  expect(gapPaths.topicCatalog()).toBe('/api/admin/knowledge-gap-topics');
+  expect(gapPaths.topicRename(target)).toBe(`/api/admin/knowledge-gap-topics/${target}`);
+  expect(gapPaths.topicEnabled(target)).toBe(`/api/admin/knowledge-gap-topics/${target}/enabled`);
+  const { session, transport } = await ready((path, options) => {
+    if (path === gapPaths.topicCatalog() && options.method === 'POST') return response({ topicId: 18n, resultVersion: 0n, replayed: false }, 201);
+    if (path === gapPaths.topicCatalog()) return response([topic()]);
+    if (path === gapPaths.topicRename(target)) return response({ topicId: BigInt(target), resultVersion: 4n, replayed: false });
+    if (path === gapPaths.topicEnabled(target)) return response({ topicId: BigInt(target), resultVersion: 5n, replayed: true });
+    return response([]);
+  });
+  expect((await gapTopicCatalog(session, signal))[0].topicId).toBe('17');
+  await gapTopicCreate(session, ' 新主题 ', eventId, signal);
+  await gapTopicRename(session, target, '新名称', 3n, eventId, signal);
+  await gapTopicSetEnabled(session, target, false, 4n, eventId, signal);
+  expect(transport.mock.calls.map(([path, options]) => [path, options.method ?? 'GET'])).toEqual([
+    [gapPaths.topicCatalog(), 'GET'], [gapPaths.topicCatalog(), 'POST'], [gapPaths.topicRename(target), 'PUT'],
+    [gapPaths.topicEnabled(target), 'PATCH'],
+  ]);
+  expect(transport.mock.calls[1][1].body).toBe('{"name":"新主题"}');
+  expect(transport.mock.calls[2][1].body).toBe('{"name":"新名称","expectedVersion":3}');
+  expect(transport.mock.calls[3][1].body).toBe('{"enabled":false,"expectedVersion":4}');
+  expect(transport.mock.calls.slice(1).every(([, options]) => new Headers(options.headers).get('X-Request-Id') === eventId)).toBe(true);
+});
+
+it('清除主题使用明确 null；候选和历史响应严格拒绝额外/不一致数据', async () => {
+  const { session, transport } = await ready(() => response(topicReceipt({ topicId: null, topicRevision: 4n,
+    changed: false, replayed: true })));
+  await gapTopicClassify(session, target, null, 4n, eventId, signal);
+  expect(transport.mock.calls[0][1].body).toBe('{"topicId":null,"expectedTopicRevision":4}');
+
+  for (const value of [
+    [topic({ extra: true })],
+    [topic(), topic()],
+  ]) {
+    const responseSession = await ready(() => response(value));
+    await expect(gapTopicCandidates(responseSession.session, signal)).rejects.toMatchObject({ status: 503 });
+  }
+  for (const value of [
+    topicHistoryPage({ items: [topicHistoryItem(), topicHistoryItem()] }),
+    topicHistoryPage({ items: [topicHistoryItem({ fromTopic: null, toTopic: null })] }),
+    topicHistoryPage({ currentTopic: { topicId: 17n, name: '稳定主题', enabled: true, extra: true } }),
+  ]) {
+    const responseSession = await ready(() => response(value));
+    await expect(gapTopicHistory(responseSession.session, target, {}, signal)).rejects.toMatchObject({ status: 503 });
+  }
+  for (const value of [topicReceipt({ topicRevision: 9n }), topicReceipt({ gapId: 7n }),
+    topicReceipt({ description: '不得夹带正文' })]) {
+    const responseSession = await ready(() => response(value));
+    await expect(gapTopicClassify(responseSession.session, target, '17', 4n, eventId, signal))
+      .rejects.toMatchObject({ status: 0 });
+  }
 });
 
 it('实际 Session 原始整数响应精确解码，写出 JSON 整数，不先转成不安全 number', async () => {
@@ -36,6 +123,26 @@ it('实际 Session 原始整数响应精确解码，写出 JSON 整数，不先�
   expect(saved.setItem).not.toHaveBeenCalled();
   const intent = gapIntent({ action: 'assign', gapId: target, expectedVersion: '9007199254740995', assigneeUserId: '9223372036854775807' });
   expect(encodeJson(intent.body)).toBe('{"expectedVersion":9007199254740995,"assigneeUserId":9223372036854775807}');
+});
+
+it('创建范围候选只用严格 POST 正文，精确保留大整数身份并按空间隔离文档', async () => {
+  const { session, transport } = await ready(path => path.endsWith('/documents')
+    ? response(page([{ documentId: 9223372036854775807n, title: '当前可读文档' }]))
+    : response(page([{ spaceId: 9007199254740993n, name: '可读空间' }])));
+  const spaces = await gapScopeSpaces(session, { nameQuery: ' 可读 ', limit: 5 }, signal);
+  expect(spaces.items[0]).toEqual({ spaceId: target, name: '可读空间' });
+  const documents = await gapScopeDocuments(session, spaces.items[0].spaceId, { nameQuery: '文档' }, signal);
+  expect(documents.items[0]).toEqual({ documentId: '9223372036854775807', title: '当前可读文档' });
+  expect(transport.mock.calls[0][0]).toBe('/api/knowledge-gaps/scope-spaces');
+  expect(transport.mock.calls[0][1].method).toBe('POST');
+  expect(transport.mock.calls[0][1].body).toBe('{"nameQuery":"可读","limit":5,"cursor":null}');
+  expect(transport.mock.calls[1][0]).toBe(`/api/knowledge-gaps/scope-spaces/${target}/documents`);
+  expect(transport.mock.calls[1][1].method).toBe('POST');
+  expect(transport.mock.calls[1][1].body).toBe('{"nameQuery":"文档","limit":20,"cursor":null}');
+  expect(gapIntent({ ...create, spaceId: target, documentId: '9223372036854775807' }).body)
+    .toEqual({ category: create.category, description: create.description, source: create.source, shareAcknowledged: true,
+      spaceId: 9007199254740993n, documentId: 9223372036854775807n });
+  expect(() => gapIntent({ ...create, documentId: target })).toThrow(ApiError);
 });
 
 it('拒绝非法 ID、版本、游标、枚举和额外参数，不发任何业务请求', async () => {

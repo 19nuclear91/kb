@@ -130,11 +130,24 @@ public class KnowledgeGapCommandService {
         canonical.put("action", action);
         canonical.put("gapId", gapId);
         canonical.put("expectedVersion", expectedVersion);
-        canonical.put("input", input);
+        canonical.put("input", digestInput(input));
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(JSON.writeValueAsBytes(canonical)));
         } catch (JsonProcessingException | NoSuchAlgorithmException unavailable) {
             throw KnowledgeGapFailures.unavailable();
         }
+    }
+
+    private static Object digestInput(Object input) {
+        if (!(input instanceof KnowledgeGapInputs.Creation creation)
+                || creation.spaceId() != null || creation.documentId() != null) {
+            return input;
+        }
+        var legacyCreation = new TreeMap<String, Object>();
+        legacyCreation.put("category", creation.category());
+        legacyCreation.put("description", creation.description());
+        legacyCreation.put("shareAcknowledged", creation.shareAcknowledged());
+        legacyCreation.put("source", creation.source());
+        return legacyCreation;
     }
 }

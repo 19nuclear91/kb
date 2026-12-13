@@ -154,6 +154,35 @@
         </if>
     </select>
 
+    <select id="findReadableSpace" resultType="long" useCache="false" timeout="3">
+        <bind name="aclPermission" value="'view'"/>
+        SELECT d.space_id
+        FROM kb_document d
+        WHERE d.id = #{documentId}
+        AND d.status NOT IN ('deleted', 'archived')
+        AND d.security_level &lt;= #{clearance}
+        AND <include refid="documentAccessPredicate"/>
+        AND <include refid="parentVersionVisibility"/>
+        FOR SHARE OF d
+    </select>
+
+    <select id="scopeCandidates" resultType="com.zhishiku.kb.app.document.model.DocumentSummary"
+            useCache="false" timeout="3">
+        <bind name="aclPermission" value="'view'"/>
+        SELECT
+        <include refid="summaryColumns"/>
+        FROM kb_document d
+        JOIN kb_document_version v ON v.id = d.current_version_id
+        WHERE d.space_id = #{spaceId}
+        AND d.status NOT IN ('deleted', 'archived')
+        AND d.security_level &lt;= #{clearance}
+        AND <include refid="documentAccessPredicate"/>
+        AND <include refid="versionInteractivePredicate"/>
+        <if test="namePattern != null">AND d.title ILIKE #{namePattern} ESCAPE E'\\'</if>
+        <if test="afterId != null">AND d.id &gt; #{afterId}</if>
+        ORDER BY d.id ASC LIMIT #{fetch}
+    </select>
+
     <select id="listVersions" resultType="com.zhishiku.kb.app.document.model.DocumentVersionView">
         SELECT v.id,
         v.doc_id,

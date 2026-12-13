@@ -44,6 +44,19 @@ public interface DocumentMapper {
                                 @Param("clearance") short clearance,
                                 @Param("aclPermission") String aclPermission);
 
+    Long findReadableSpace(@Param("documentId") long documentId,
+                           @Param("spaceIds") List<Long> spaceIds,
+                           @Param("principalKeys") List<String> principalKeys,
+                           @Param("clearance") short clearance);
+
+    List<DocumentSummary> scopeCandidates(@Param("spaceId") long spaceId,
+                                          @Param("namePattern") String namePattern,
+                                          @Param("afterId") Long afterId,
+                                          @Param("fetch") int fetch,
+                                          @Param("spaceIds") List<Long> spaceIds,
+                                          @Param("principalKeys") List<String> principalKeys,
+                                          @Param("clearance") short clearance);
+
     List<DocumentVersionView> listVersions(@Param("documentId") long documentId,
                                            @Param("spaceIds") List<Long> spaceIds,
                                            @Param("principalKeys") List<String> principalKeys,

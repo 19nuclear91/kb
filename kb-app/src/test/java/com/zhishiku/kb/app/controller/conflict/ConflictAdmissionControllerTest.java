@@ -92,6 +92,25 @@ class ConflictAdmissionControllerTest {
     }
 
     @Test
+    void fixedCandidatePathBindsExactLongIdsAndRoleAndReturnsNoStore() {
+        var candidate = new ConflictViews.Candidate("9007199254740993", "当前资料", "空间", "9007199254740995",
+                3, "8", ConflictApplicabilityKind.DATE, LocalDate.of(2026, 1, 1), LocalDate.of(2027, 1, 1));
+        when(queries.fixedCandidate(any(), any(), any(Long.class), any(Long.class))).thenReturn(candidate);
+        var parameters = new LinkedMultiValueMap<String, String>();
+        parameters.add("role", "MAIN");
+
+        try (var session = mockStatic(StpUtil.class)) {
+            session.when(StpUtil::getTokenValue).thenReturn("session-token");
+            var response = controller.fixedCandidate("9007199254740993", "9007199254740995", parameters);
+
+            assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-store");
+            assertThat(response.getBody().data().applicabilityRevision()).isEqualTo("8");
+            verify(queries).fixedCandidate("session-token", ConflictSourceRole.MAIN, 9007199254740993L,
+                    9007199254740995L);
+        }
+    }
+
+    @Test
     void strictDecoderRejectsDuplicateUnknownAndMalformedFieldsAndOversizedBody() {
         assertInvalid("""
                 {"requestId":"40000000-0000-4000-8000-000000000001",
@@ -117,6 +136,9 @@ class ConflictAdmissionControllerTest {
         parameters.add("role", "MAIN");
         parameters.add("role", "REFERENCE");
         assertThatThrownBy(() -> ConflictInput.candidates(parameters)).hasMessage("查询参数无效");
+        assertThatThrownBy(() -> ConflictInput.fixedCandidateRole(new LinkedMultiValueMap<>(
+                java.util.Map.of("role", List.of("MAIN"), "unexpected", List.of("1")))))
+                .hasMessage("查询参数无效");
     }
 
     @Test

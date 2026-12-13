@@ -36,3 +36,11 @@ V37 对当时已有 ROLE_ADMIN 仅一次性绑定四项 code；空库由正式�
 5. 恢复时先核对当前角色、主体和源事实；恢复派生按原 lease/cursor/去重接管。未知结果不自动重发，不用原负责人旧回执延续访问。
 
 问题 API、权限矩阵与排障见 [API](knowledge-gap-api.md)、[运维](knowledge-gap-operations.md) 和 [站内通知](in-app-notifications.md)。实际离线命令与结果见 [归档验证记录](../openspec/changes/archive/2026-11-14-knowledge-gap-feedback-loop/verification.md)。
+
+## V49 后续扩展协调发布
+
+`knowledge-health-radar-insights` 在 V48 后增加问题范围、主题目录/历史、全局目录修订、健康扫描来源和候选表，并由 V49 一次性向迁移时已有的 `ROLE_ADMIN` 绑定 `knowledge:gap:topic:manage` 与 `knowledge:health:scan`。这不改变 V37/V38 问题通知协议，也不补授 V46 的 `knowledge:health:read`；空库管理员仍由完整 `Permission` 目录初始化，重启不恢复已撤权绑定。
+
+生产升级必须核对实际 Flyway 基线，排空不认识新增权限 code 的旧 app，由新版 `kb-app` 顺序应用缺失迁移并确认 V49 成功，再升级全部 app、gateway no-store 保护和 web 静态资产。低于 V48 的环境仍须遵循 V45 订阅发布、V46 健康读取权限、V47 冲突检查及 V48 专题范围各自的兼容清单；不得跳过迁移或混部忽略新权限的旧 app。Worker 不运行迁移；本扩展的扫描由 app 执行，但扫描只涵盖 active 非 local profile 与空间索引 profile/epoch 匹配的现有向量资料。
+
+回退保留 V49 表、固定问题范围、主题分类历史/回执、全局目录修订、扫描任务/来源/候选和权限绑定；使用认识 V49 及新增权限目录的兼容 app。可先撤下 web 扫描入口或撤销启动权限停止新扫描，不反迁移、不清空最近成功结果指针，也不通过删绑定让旧 app 绕过未知权限校验。本扩展的真实迁移、发布和回退均未执行。

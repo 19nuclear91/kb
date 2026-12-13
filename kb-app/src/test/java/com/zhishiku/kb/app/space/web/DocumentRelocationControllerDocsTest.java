@@ -6,6 +6,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.junit.jupiter.api.Test;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.PatchMapping;
 
 import java.util.Arrays;
@@ -21,7 +22,7 @@ class DocumentRelocationControllerDocsTest {
     void openApiAnnotationsExposeTheEndpointAndErrorResponses() throws Exception {
         var controller = DocumentRelocationController.class;
         var handler = controller.getDeclaredMethod("relocate", long.class,
-                DocumentRelocationRequest.class, String.class);
+                HttpServletRequest.class, String.class);
 
         assertThat(controller.getAnnotation(Tag.class)).isNotNull();
         assertThat(handler.getAnnotation(Operation.class)).isNotNull();

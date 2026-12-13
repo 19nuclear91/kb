@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zhishiku.kb.app.knowledgegap.mapper.KnowledgeGapTopicMapper">
+    <resultMap id="topic" type="com.zhishiku.kb.app.knowledgegap.model.KnowledgeGapTopicRows$Topic">
+        <constructor>
+            <idArg column="id" javaType="_long"/>
+            <arg column="name" javaType="java.lang.String"/>
+            <arg column="enabled" javaType="_boolean"/>
+            <arg column="version" javaType="_long"/>
+            <arg column="created_by" javaType="_long"/>
+            <arg column="created_at" javaType="java.time.Instant"/>
+            <arg column="updated_at" javaType="java.time.Instant"/>
+        </constructor>
+    </resultMap>
+    <sql id="topicColumns">id, name, enabled, version, created_by, created_at, updated_at</sql>
+    <select id="list" resultMap="topic" useCache="false" timeout="3">
+        SELECT <include refid="topicColumns"/> FROM kb_knowledge_gap_topic ORDER BY name, id
+    </select>
+    <select id="enabledTopics" resultMap="topic" useCache="false" timeout="3">
+        SELECT <include refid="topicColumns"/> FROM kb_knowledge_gap_topic WHERE enabled ORDER BY name, id
+    </select>
+    <select id="find" resultMap="topic" useCache="false" timeout="3">
+        SELECT <include refid="topicColumns"/> FROM kb_knowledge_gap_topic WHERE id = #{topicId}
+    </select>
+    <select id="lock" resultMap="topic" useCache="false" timeout="3">
+        SELECT <include refid="topicColumns"/> FROM kb_knowledge_gap_topic WHERE id = #{topicId} FOR UPDATE
+    </select>
+    <select id="findByName" resultMap="topic" useCache="false" timeout="3">
+        SELECT <include refid="topicColumns"/> FROM kb_knowledge_gap_topic WHERE name = #{name}
+    </select>
+    <select id="lockCatalog" resultType="_int" useCache="false" timeout="3">
+        SELECT 1 FROM (SELECT pg_advisory_xact_lock(913705, 49)) AS topic_catalog_lock
+    </select>
+    <select id="catalogRevision" resultType="_long" useCache="false" timeout="3">
+        SELECT revision FROM kb_knowledge_gap_topic_catalog_state WHERE id = 1
+    </select>
+    <update id="advanceCatalogRevision" timeout="3">
+        UPDATE kb_knowledge_gap_topic_catalog_state SET revision = revision + 1
+        WHERE id = 1 AND revision = #{expectedRevision} AND revision &lt; 9223372036854775807
+    </update>
+    <select id="insertTopic" resultMap="topic" affectData="true" flushCache="true" useCache="false" timeout="3">
+        INSERT INTO kb_knowledge_gap_topic (name, enabled, version, created_by)
+        VALUES (#{name}, TRUE, 0, #{actorUserId})
+        ON CONFLICT (name) DO NOTHING
+        RETURNING <include refid="topicColumns"/>
+    </select>
+    <select id="rename" resultMap="topic" affectData="true" flushCache="true" useCache="false" timeout="3">
+        UPDATE kb_knowledge_gap_topic
+        SET name = #{name}, version = version + 1, updated_at = clock_timestamp()
+        WHERE id = #{topicId} AND version = #{expectedVersion}
+        RETURNING <include refid="topicColumns"/>
+    </select>
+    <select id="setEnabled" resultMap="topic" affectData="true" flushCache="true" useCache="false" timeout="3">
+        UPDATE kb_knowledge_gap_topic
+        SET enabled = #{enabled}, version = version + 1, updated_at = clock_timestamp()
+        WHERE id = #{topicId} AND version = #{expectedVersion}
+        RETURNING <include refid="topicColumns"/>
+    </select>
+    <resultMap id="command" type="com.zhishiku.kb.app.knowledgegap.model.KnowledgeGapTopicRows$Command">
+        <constructor>
+            <idArg column="request_id" javaType="java.lang.String"/>
+            <arg column="actor_user_id" javaType="_long"/>
+            <arg column="operation" javaType="java.lang.String"/>
+            <arg column="topic_id" javaType="java.lang.Long"/>
+            <arg column="expected_version" javaType="java.lang.Long"/>
+            <arg column="input_digest" javaType="java.lang.String"/>
+            <arg column="result_topic_id" javaType="_long"/>
+            <arg column="result_version" javaType="_long"/>
+        </constructor>
+    </resultMap>
+    <select id="command" resultMap="command" useCache="false" timeout="3">
+        SELECT request_id, actor_user_id, operation, topic_id, expected_version, rtrim(input_digest) AS input_digest,
+            result_topic_id, result_version
+        FROM kb_knowledge_gap_topic_command WHERE request_id = #{requestId}
+    </select>
+    <insert id="insertCommand" timeout="3">
+        INSERT INTO kb_knowledge_gap_topic_command
+            (request_id, actor_user_id, operation, topic_id, expected_version, input_digest, result_topic_id, result_version)
+        VALUES (#{command.requestId}, #{command.actorUserId}, #{command.operation},
+            #{command.topicId,jdbcType=BIGINT}, #{command.expectedVersion,jdbcType=BIGINT}, #{command.inputDigest},
+            #{command.resultTopicId}, #{command.resultVersion})
+    </insert>
+    <select id="assignment" resultMap="assignment" useCache="false" timeout="3">
+        SELECT g.id AS gap_id, g.current_topic_id, g.topic_revision,
+            t.name AS current_topic_name, t.enabled AS current_topic_enabled
+        FROM kb_knowledge_gap g
+        LEFT JOIN kb_knowledge_gap_topic t ON t.id = g.current_topic_id
+        WHERE g.id = #{gapId}
+    </select>
+    <resultMap id="assignment" type="com.zhishiku.kb.app.knowledgegap.model.KnowledgeGapTopicRows$Assignment">
+        <constructor>
+            <idArg column="gap_id" javaType="_long"/>
+            <arg column="current_topic_id" javaType="java.lang.Long"/>
+            <arg column="topic_revision" javaType="_long"/>
+            <arg column="current_topic_name" javaType="java.lang.String"/>
+            <arg column="current_topic_enabled" javaType="java.lang.Boolean"/>
+        </constructor>
+    </resultMap>
+    <select id="lockClassificationRequest" resultType="_int" useCache="false" timeout="3">
+        SELECT 1 FROM (SELECT pg_advisory_xact_lock(
+            hashtextextended('knowledge-gap-topic-classification:' || #{requestId}, 0))) AS classification_request_lock
+    </select>
+    <resultMap id="classificationCommand"
+               type="com.zhishiku.kb.app.knowledgegap.model.KnowledgeGapTopicRows$ClassificationCommand">
+        <constructor>
+            <idArg column="request_id" javaType="java.lang.String"/>
+            <arg column="actor_user_id" javaType="_long"/>
+            <arg column="gap_id" javaType="_long"/>
+            <arg column="expected_topic_revision" javaType="_long"/>
+            <arg column="input_digest" javaType="java.lang.String"/>
+            <arg column="result_topic_id" javaType="java.lang.Long"/>
+            <arg column="result_topic_revision" javaType="_long"/>
+            <arg column="changed" javaType="_boolean"/>
+        </constructor>
+    </resultMap>
+    <select id="classificationCommand" resultMap="classificationCommand" useCache="false" timeout="3">
+        SELECT request_id, actor_user_id, gap_id, expected_topic_revision, rtrim(input_digest) AS input_digest,
+            result_topic_id, result_topic_revision, changed
+        FROM kb_knowledge_gap_classification_command WHERE request_id = #{requestId}
+    </select>
+    <resultMap id="history" type="com.zhishiku.kb.app.knowledgegap.model.KnowledgeGapTopicRows$History">
+        <constructor>
+            <idArg column="gap_id" javaType="_long"/>
+            <arg column="revision" javaType="_long"/>
+            <arg column="from_topic_id" javaType="java.lang.Long"/>
+            <arg column="from_topic_name" javaType="java.lang.String"/>
+            <arg column="from_topic_enabled" javaType="java.lang.Boolean"/>
+            <arg column="to_topic_id" javaType="java.lang.Long"/>
+            <arg column="to_topic_name" javaType="java.lang.String"/>
+            <arg column="to_topic_enabled" javaType="java.lang.Boolean"/>
+            <arg column="actor_user_id" javaType="_long"/>
+            <arg column="occurred_at" javaType="java.time.Instant"/>
+        </constructor>
+    </resultMap>
+    <select id="history" resultMap="history" useCache="false" timeout="3">
+        SELECT h.gap_id, h.revision, h.from_topic_id, from_topic.name AS from_topic_name,
+            from_topic.enabled AS from_topic_enabled, h.to_topic_id, to_topic.name AS to_topic_name,
+            to_topic.enabled AS to_topic_enabled, h.actor_user_id, h.occurred_at
+        FROM kb_knowledge_gap_topic_history h
+        LEFT JOIN kb_knowledge_gap_topic from_topic ON from_topic.id = h.from_topic_id
+        LEFT JOIN kb_knowledge_gap_topic to_topic ON to_topic.id = h.to_topic_id
+        WHERE h.gap_id = #{gapId}
+        <if test="afterRevision != null">AND h.revision &gt; #{afterRevision}</if>
+        ORDER BY h.revision ASC LIMIT #{limit}
+    </select>
+    <insert id="insertHistory" timeout="3">
+        INSERT INTO kb_knowledge_gap_topic_history (gap_id, revision, from_topic_id, to_topic_id, actor_user_id)
+        VALUES (#{history.gapId}, #{history.revision}, #{history.fromTopicId,jdbcType=BIGINT},
+            #{history.toTopicId,jdbcType=BIGINT}, #{history.actorUserId})
+    </insert>
+    <insert id="insertClassificationCommand" timeout="3">
+        INSERT INTO kb_knowledge_gap_classification_command
+            (request_id, actor_user_id, gap_id, expected_topic_revision, input_digest, result_topic_id,
+             result_topic_revision, changed)
+        VALUES (#{command.requestId}, #{command.actorUserId}, #{command.gapId}, #{command.expectedTopicRevision},
+            #{command.inputDigest}, #{command.resultTopicId,jdbcType=BIGINT}, #{command.resultTopicRevision},
+            #{command.changed})
+    </insert>
+</mapper>

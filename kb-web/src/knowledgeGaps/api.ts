@@ -1,10 +1,13 @@
 import { ApiError, encodeJson, isAbort } from '../api';
 import type { Session } from '../session';
-import { GAP_BODY_LIMIT, gapCursor, gapId, gapKeys, gapLimit, gapRequestId, gapStrip } from './input';
+import { GAP_BODY_LIMIT, gapCursor, gapId, gapKeys, gapLimit, gapRequestId, gapStrip, gapUnicode, gapVersion } from './input';
 import { isGapIntent, type GapIntent } from './intents';
-import { gapDetailValue, gapDocument, gapEnvelope, gapHistoryValue, gapItem, gapPageValue, gapParticipant, gapReceiptValue } from './protocol';
-import { gapStates, type GapDetail, type GapDocument, type GapHistoryItem, type GapItem, type GapListQuery, type GapPage,
-  type GapPageQuery, type GapParticipant, type GapReceipt, type GapSearch } from './types';
+import { gapDetailValue, gapDocument, gapEnvelope, gapHistoryValue, gapItem, gapPageValue, gapParticipant,
+  gapReceiptValue, gapScopeDocument, gapScopeSpace, gapTopic, gapTopicClassificationReceiptValue,
+  gapTopicHistoryValue, gapTopicReceiptValue } from './protocol';
+import { gapStates, type ExactInteger, type GapDetail, type GapDocument, type GapHistoryItem, type GapItem, type GapListQuery, type GapPage,
+  type GapPageQuery, type GapParticipant, type GapReceipt, type GapSearch, type GapScopeDocument, type GapScopeSpace,
+  type GapTopic, type GapTopicCatalogReceipt, type GapTopicClassificationReceipt, type GapTopicHistoryPage } from './types';
 
 export class GapError extends ApiError {
   constructor(status: number) {
@@ -43,6 +46,17 @@ export const gapPaths = {
   },
   assignees: (id: string) => `${admin}/${gapId(id)}/assignees/search`,
   documents: (id: string) => `${base}/${gapId(id)}/solution-documents`,
+  scopeSpaces: () => `${base}/scope-spaces`,
+  scopeDocuments: (spaceId: string) => `${base}/scope-spaces/${gapId(spaceId)}/documents`,
+  topicCandidates: () => `${base}/topics`,
+  topicCatalog: () => '/api/admin/knowledge-gap-topics',
+  topicRename: (id: string) => `/api/admin/knowledge-gap-topics/${gapId(id)}`,
+  topicEnabled: (id: string) => `/api/admin/knowledge-gap-topics/${gapId(id)}/enabled`,
+  topicHistory: (id: string, query: GapPageQuery = {}) => {
+    if (!gapKeys(query, [], ['limit', 'cursor'])) throw new GapError(400);
+    return `${base}/${gapId(id)}/topic-history?${pageQuery(query).join('&')}`;
+  },
+  topicClassification: (id: string) => `${base}/${gapId(id)}/topic`,
 };
 function searchBody(query: GapSearch): Record<string, unknown> {
   if (!gapKeys(query, [], ['nameQuery', 'limit', 'cursor'])) throw new GapError(400);
@@ -119,6 +133,82 @@ export function gapDocuments(session: Session, id: string, query: GapSearch, sig
   const path = gapPaths.documents(id), body = searchBody(query);
   return call(session, path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: encodeJson(body), signal },
     value => gapPageValue(value, body.limit as number, gapDocument, item => `${item.documentId}:${item.versionId}`));
+}
+export function gapScopeSpaces(session: Session, query: GapSearch, signal: AbortSignal): Promise<GapPage<GapScopeSpace>> {
+  const path = gapPaths.scopeSpaces(), body = searchBody(query);
+  return call(session, path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: encodeJson(body), signal },
+    value => gapPageValue(value, body.limit as number, gapScopeSpace, item => item.spaceId));
+}
+export function gapScopeDocuments(session: Session, spaceId: string, query: GapSearch,
+  signal: AbortSignal): Promise<GapPage<GapScopeDocument>> {
+  const path = gapPaths.scopeDocuments(spaceId), body = searchBody(query);
+  return call(session, path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: encodeJson(body), signal },
+    value => gapPageValue(value, body.limit as number, gapScopeDocument, item => item.documentId));
+}
+export function gapTopicCandidates(session: Session, signal: AbortSignal): Promise<readonly GapTopic[]> {
+  return call(session, gapPaths.topicCandidates(), { signal }, value => {
+    if (!Array.isArray(value)) throw new GapError(503);
+    const items = value.map(gapTopic);
+    if (new Set(items.map(topic => topic.topicId)).size !== items.length) throw new GapError(503);
+    return items;
+  });
+}
+export function gapTopicCatalog(session: Session, signal: AbortSignal): Promise<readonly GapTopic[]> {
+  return call(session, gapPaths.topicCatalog(), { signal }, value => {
+    if (!Array.isArray(value)) throw new GapError(503);
+    const items = value.map(gapTopic);
+    if (new Set(items.map(topic => topic.topicId)).size !== items.length
+      || new Set(items.map(topic => topic.name)).size !== items.length) throw new GapError(503);
+    return items;
+  });
+}
+export function gapTopicCreate(session: Session, name: string, requestId: string,
+  signal: AbortSignal): Promise<GapTopicCatalogReceipt> {
+  const request = gapRequestId(requestId), topicName = catalogName(name);
+  return call(session, gapPaths.topicCatalog(), { method: 'POST', headers: { 'Content-Type': 'application/json',
+    'X-Request-Id': request }, body: encodeJson({ name: topicName }), signal },
+  (value, status) => gapTopicReceiptValue(value, null, 0n, status), true, GAP_BODY_LIMIT);
+}
+export function gapTopicRename(session: Session, topicId: string, name: string, expectedVersion: ExactInteger,
+  requestId: string, signal: AbortSignal): Promise<GapTopicCatalogReceipt> {
+  const id = gapId(topicId), version = gapVersion(expectedVersion), request = gapRequestId(requestId);
+  const topicName = catalogName(name);
+  return call(session, gapPaths.topicRename(id), { method: 'PUT', headers: { 'Content-Type': 'application/json',
+    'X-Request-Id': request }, body: encodeJson({ name: topicName, expectedVersion: version }), signal },
+  (value, status) => gapTopicReceiptValue(value, id, version + 1n, status), true, GAP_BODY_LIMIT);
+}
+export function gapTopicSetEnabled(session: Session, topicId: string, enabled: boolean, expectedVersion: ExactInteger,
+  requestId: string, signal: AbortSignal): Promise<GapTopicCatalogReceipt> {
+  const id = gapId(topicId), version = gapVersion(expectedVersion), request = gapRequestId(requestId);
+  if (typeof enabled !== 'boolean') throw new GapError(400);
+  return call(session, gapPaths.topicEnabled(id), { method: 'PATCH', headers: { 'Content-Type': 'application/json',
+    'X-Request-Id': request }, body: encodeJson({ enabled, expectedVersion: version }), signal },
+  (value, status) => gapTopicReceiptValue(value, id, version + 1n, status), true, GAP_BODY_LIMIT);
+}
+function catalogName(value: unknown): string {
+  if (typeof value !== 'string') throw new GapError(400);
+  const whitespace = (character: string) => /[\u0009-\u000d\u001c-\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/u.test(character);
+  const points = [...gapUnicode(value)];
+  let first = 0, last = points.length;
+  while (first < last && whitespace(points[first])) first++;
+  while (last > first && whitespace(points[last - 1])) last--;
+  const name = points.slice(first, last).join('').normalize('NFC');
+  if ([...name].length < 1 || [...name].length > 64 || /\p{Cc}/u.test(name)) throw new GapError(400);
+  return name;
+}
+export function gapTopicHistory(session: Session, id: string, query: GapPageQuery,
+  signal: AbortSignal): Promise<GapTopicHistoryPage> {
+  const path = gapPaths.topicHistory(id, query), limit = gapLimit(query.limit);
+  return call(session, path, { signal }, value => gapTopicHistoryValue(value, limit), false, 256 * 1024);
+}
+export function gapTopicClassify(session: Session, id: string, topicId: string | null,
+  expectedTopicRevision: ExactInteger, requestId: string, signal: AbortSignal): Promise<GapTopicClassificationReceipt> {
+  const target = gapId(id), selectedTopic = topicId === null ? null : gapId(topicId);
+  const revision = gapVersion(expectedTopicRevision), request = gapRequestId(requestId);
+  const body = { topicId: selectedTopic === null ? null : BigInt(selectedTopic), expectedTopicRevision: revision };
+  return call(session, gapPaths.topicClassification(target), { method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', 'X-Request-Id': request }, body: encodeJson(body), signal },
+  (value, status) => gapTopicClassificationReceiptValue(value, target, selectedTopic, revision, status), true, GAP_BODY_LIMIT);
 }
 /** 修改只发送一次；成功但回执不可靠为结果未知，必须由调用方显式核对/匹配重试。 */
 export function gapWrite(session: Session, intent: GapIntent, requestId: string, signal: AbortSignal): Promise<GapReceipt> {

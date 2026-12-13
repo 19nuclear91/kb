@@ -80,6 +80,50 @@
         <include refid="qualifiedPredicate"/>
     </select>
 
+    <select id="readableCandidates" resultType="com.zhishiku.kb.app.space.model.SpaceRecord"
+            useCache="false" timeout="3">
+        SELECT s.id, s.name, s.archived
+        FROM kb_space s
+        WHERE s.archived = false
+        <choose>
+            <when test="viewSpaceIds != null and viewSpaceIds.size() > 0">
+                AND s.id IN
+                <foreach item="space" collection="viewSpaceIds" open="(" separator="," close=")">#{space}</foreach>
+            </when>
+            <otherwise>AND FALSE</otherwise>
+        </choose>
+        <if test="namePattern != null">AND s.name ILIKE #{namePattern} ESCAPE E'\\'</if>
+        <if test="afterId != null">AND s.id &gt; #{afterId}</if>
+        ORDER BY s.id ASC LIMIT #{fetch}
+    </select>
+
+    <select id="findReadableSpace" resultType="long" useCache="false" timeout="3">
+        SELECT s.id
+        FROM kb_space s
+        WHERE s.id = #{spaceId} AND s.archived = false
+        <choose>
+            <when test="viewSpaceIds != null and viewSpaceIds.size() > 0">
+                AND s.id IN
+                <foreach item="space" collection="viewSpaceIds" open="(" separator="," close=")">#{space}</foreach>
+            </when>
+            <otherwise>AND FALSE</otherwise>
+        </choose>
+    </select>
+
+    <select id="lockReadableSpace" resultType="long" useCache="false" timeout="3">
+        SELECT s.id
+        FROM kb_space s
+        WHERE s.id = #{spaceId} AND s.archived = false
+        <choose>
+            <when test="viewSpaceIds != null and viewSpaceIds.size() > 0">
+                AND s.id IN
+                <foreach item="space" collection="viewSpaceIds" open="(" separator="," close=")">#{space}</foreach>
+            </when>
+            <otherwise>AND FALSE</otherwise>
+        </choose>
+        FOR SHARE OF s
+    </select>
+
     <update id="updateMetadata">
         UPDATE kb_space
         SET name = #{name},

@@ -61,6 +61,18 @@ it.each([['/admin/knowledge-gaps', 'KnowledgeGapQueuePage'], ['/admin/knowledge-
     expect(h.transport.mock.calls.some(([url]) => /\/api\/admin\/(spaces|identity)/.test(String(url)))).toBe(false);
     await finish(name); expect(mounted).toHaveBeenCalledOnce();
   });
+it('全局主题目录仅在独立主题管理权限下加载并出现在管理导航', async () => {
+  const denied = harness('/admin/knowledge-gap-topics', ['knowledge:gap:read']);
+  await screen.findByText('当前账号没有此管理页面的读取资格。');
+  expect(loaders.KnowledgeGapTopicsPage).not.toHaveBeenCalled();
+  expect(screen.queryByRole('link', { name: '问题主题目录' })).toBeNull();
+  denied.view.unmount();
+
+  const allowed = harness('/admin/knowledge-gap-topics', ['knowledge:gap:topic:manage']);
+  await waitFor(() => expect(loaders.KnowledgeGapTopicsPage).toHaveBeenCalledOnce());
+  expect(screen.getByRole('link', { name: /问题主题目录/ })).toBeTruthy();
+  expect(allowed.transport.mock.calls.some(([url]) => String(url) === '/api/admin/knowledge-gap-topics')).toBe(false);
+});
 it.each(['knowledge:gap:assign', 'knowledge:gap:close', 'knowledge:gap:handle', 'ROLE_ADMIN', 'identity:user:read'])
   ('只有 %s 不下载受理页面或读取队列', async code => {
     const h = harness('/admin/knowledge-gaps', [code]); await screen.findByText('当前账号没有此管理页面的读取资格。');

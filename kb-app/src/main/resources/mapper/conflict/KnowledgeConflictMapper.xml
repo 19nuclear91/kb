@@ -61,8 +61,7 @@
         </constructor>
     </resultMap>
 
-    <!-- 用当前空间与文档例外授权逐位过滤，再分页；主文档的 view 与 edit 独立。 -->
-    <select id="candidates" resultMap="candidateRow" timeout="3" useCache="false" flushCache="true">
+    <sql id="candidateBase">
         SELECT d.id AS document_id, d.title, s.name AS space_name, v.id AS version_id, v.version_no,
                COALESCE(a.applicability_version, 0) AS applicability_revision,
                COALESCE(a.until_kind, 'UNDECLARED') AS applicability_kind, a.effective_from, a.effective_until
@@ -82,14 +81,25 @@
                   <property name="spaceId" value="d.space_id"/>
                   <property name="permission" value="'edit'"/>
               </include>
-              OR <include refid="com.zhishiku.kb.app.authorization.AuthorizationRules.documentGrant">
-                  <property name="documentTable" value="kb_document_acl"/>
-                  <property name="permission" value="'edit'"/>
-              </include>)
+               OR <include refid="com.zhishiku.kb.app.authorization.AuthorizationRules.documentGrant">
+                   <property name="documentTable" value="kb_document_acl"/>
+                   <property name="permission" value="'edit'"/>
+               </include>)
         </if>
+    </sql>
+
+    <!-- 用当前空间与文档例外授权逐位过滤，再分页；主文档的 view 与 edit 独立。 -->
+    <select id="candidates" resultMap="candidateRow" timeout="3" useCache="false" flushCache="true">
+        <include refid="candidateBase"/>
         <if test="keywordPattern != null">AND d.title ILIKE #{keywordPattern} ESCAPE '\'</if>
         <if test="beforeId != null">AND d.id &lt; #{beforeId}</if>
         ORDER BY d.id DESC LIMIT #{limit}
+    </select>
+
+    <!-- 雷达候选预填只返回该固定版本仍为当前发布版本且当前角色授权完整的一行；不回退新版。 -->
+    <select id="candidateByIdentity" resultMap="candidateRow" timeout="3" useCache="false" flushCache="true">
+        <include refid="candidateBase"/>
+        AND d.id = #{documentId} AND v.id = #{versionId}
     </select>
 
     <select id="listByOwner" resultType="com.zhishiku.kb.app.domain.conflict.ConflictCheckEntity">

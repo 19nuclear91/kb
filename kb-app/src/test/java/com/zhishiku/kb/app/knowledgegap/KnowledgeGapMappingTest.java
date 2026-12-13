@@ -1,8 +1,13 @@
 package com.zhishiku.kb.app.knowledgegap;
 
 import com.zhishiku.kb.app.knowledgegap.mapper.KnowledgeGapMapper;
+import com.zhishiku.kb.app.document.mapper.DocumentMapper;
+import com.zhishiku.kb.app.space.mapper.SpaceMapper;
 import com.zhishiku.kb.app.knowledgegap.model.KnowledgeGapAction;
 import com.zhishiku.kb.app.knowledgegap.model.KnowledgeGapRows;
+import com.zhishiku.kb.app.knowledgegap.model.KnowledgeGapInputs;
+import com.zhishiku.kb.app.knowledgegap.model.KnowledgeGapCategory;
+import com.zhishiku.kb.app.knowledgegap.model.KnowledgeGapSource;
 import com.zhishiku.kb.app.knowledgegap.model.KnowledgeGapState;
 import com.zhishiku.kb.app.support.MapperRowStub;
 import org.apache.ibatis.session.Configuration;
@@ -11,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -144,6 +150,66 @@ class KnowledgeGapMappingTest {
                 .contains("result_event_id is null").doesNotContain("body", "description", "document_id");
         assertThat(sql(configuration, "countOpen", Map.of("actor", 7L)))
                 .contains("'submitted', 'in_progress', 'awaiting_confirmation'");
+    }
+
+    @Test
+    void creationBindsOptionalFixedScopeAndScopeQueriesRecheckCurrentReadFacts() throws Exception {
+        var gapConfiguration = configuration();
+        var input = new KnowledgeGapInputs.Creation(KnowledgeGapCategory.OTHER, "范围问题",
+                KnowledgeGapSource.MANUAL, true, 9007199254740993L, 9007199254740995L);
+        var create = gapConfiguration.getMappedStatement(NAMESPACE + "create").getBoundSql(Map.of(
+                "actor", 17L, "input", input, "consentVersion", "GAP_SHARE_V1", "eventId", UUID.randomUUID()));
+        assertThat(create.getSql().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT))
+                .contains("space_id, document_id, state")
+                .doesNotContain("description snapshot", "title", "body");
+        assertThat(create.getParameterMappings()).extracting("property").containsSubsequence(
+                "input.spaceId", "input.documentId");
+        assertThat(sql(gapConfiguration, "lockReadableSpace", Map.of("spaceId", 9007199254740993L)))
+                .contains("archived = false", "for share");
+
+        var documentConfiguration = MapperRowStub.configuration("/mapper/DocumentMapper.xml");
+        var documentSql = documentConfiguration.getMappedStatement(DocumentMapper.class.getName() + ".findReadableSpace")
+                .getBoundSql(Map.of("documentId", 9007199254740995L, "spaceIds", List.of(9007199254740993L),
+                        "principalKeys", List.of("1:17"), "clearance", (short) 2, "aclPermission", "view"))
+                .getSql().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+        assertThat(documentSql).contains("d.id = ?", "d.status not in ('deleted', 'archived')",
+                "d.security_level <= ?", "s.archived = false",
+                "for share of d", "publication_evidence");
+    }
+
+    @Test
+    void candidateMappersUseReadableSpaceAndCurrentDocumentViewPredicatesWithKeysetBounds() throws Exception {
+        var spaceConfiguration = MapperRowStub.configuration("/mapper/SpaceMapper.xml");
+        String spaceSql = spaceConfiguration.getMappedStatement(SpaceMapper.class.getName() + ".readableCandidates")
+                .getBoundSql(Map.of("namePattern", "%team%", "afterId", 11L, "fetch", 21,
+                        "viewSpaceIds", List.of(7L, 8L)))
+                .getSql().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+        assertThat(spaceSql).contains("s.archived = false", "s.id in ( ? , ? )", "s.name ilike ? escape",
+                "s.id > ?", "order by s.id asc limit ?");
+        var emptySpaceParameters = new LinkedHashMap<String, Object>();
+        emptySpaceParameters.put("namePattern", null);
+        emptySpaceParameters.put("afterId", null);
+        emptySpaceParameters.put("fetch", 21);
+        emptySpaceParameters.put("viewSpaceIds", List.of());
+        String emptySpaceScope = spaceConfiguration
+                .getMappedStatement(SpaceMapper.class.getName() + ".readableCandidates")
+                .getBoundSql(emptySpaceParameters)
+                .getSql().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+        assertThat(emptySpaceScope).contains("and false").doesNotContain("s.id in");
+        String lockSpaceSql = spaceConfiguration.getMappedStatement(SpaceMapper.class.getName() + ".lockReadableSpace")
+                .getBoundSql(Map.of("spaceId", 7L, "viewSpaceIds", List.of(7L)))
+                .getSql().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+        assertThat(lockSpaceSql).contains("s.archived = false", "s.id in ( ? )", "for share of s");
+
+        var documentConfiguration = MapperRowStub.configuration("/mapper/DocumentMapper.xml");
+        String documentSql = documentConfiguration
+                .getMappedStatement(DocumentMapper.class.getName() + ".scopeCandidates")
+                .getBoundSql(Map.of("spaceId", 7L, "namePattern", "%guide%", "afterId", 20L, "fetch", 21,
+                        "spaceIds", List.of(7L), "principalKeys", List.of("1:17"), "clearance", (short) 2))
+                .getSql().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+        assertThat(documentSql).contains("d.space_id = ?", "d.status not in ('deleted', 'archived')",
+                "d.security_level <= ?", "s.archived = false", "publication_evidence", "d.title ilike ? escape",
+                "d.id > ?", "order by d.id asc limit ?");
     }
 
     private static Map<String, Object> historyParameters() {

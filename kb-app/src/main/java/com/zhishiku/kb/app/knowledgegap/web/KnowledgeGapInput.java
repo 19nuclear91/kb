@@ -40,7 +40,7 @@ public final class KnowledgeGapInput {
     }
 
     public static KnowledgeGapInputs.Creation create(InputStream input) {
-        JsonNode node = object(input, Set.of("category", "description", "source", "shareAcknowledged"));
+        JsonNode node = object(input, Set.of("category", "description", "source", "shareAcknowledged", "spaceId", "documentId"));
         JsonNode acknowledged = node.get("shareAcknowledged");
         if (acknowledged == null || !acknowledged.isBoolean()) {
             throw KnowledgeGapInputs.invalid();
@@ -48,7 +48,7 @@ public final class KnowledgeGapInput {
         try {
             return new KnowledgeGapInputs.Creation(KnowledgeGapCategory.valueOf(requiredText(node, "category")),
                     requiredText(node, "description"), KnowledgeGapSource.valueOf(requiredText(node, "source")),
-                    acknowledged.booleanValue());
+                    acknowledged.booleanValue(), optionalInteger(node, "spaceId"), optionalInteger(node, "documentId"));
         } catch (IllegalArgumentException invalid) {
             throw KnowledgeGapInputs.invalid();
         }

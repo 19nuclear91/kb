@@ -49,7 +49,7 @@ it('人员选择只调用问题候选 POST，改派使旧方案失效但不删�
 it('候选失效 409 清理选择并重读，不自动再次分派或回退身份目录', async () => {
   const h = harness(path => path.endsWith('/assignees/search') ? response(page([participant(8n)])) : path.endsWith('/assign') ? new Response(null, { status: 409 }) : response(base()));
   const dialog = await selectAssignee(); await fireEvent.click(within(dialog).getByRole('button', { name: '确认分派' }));
-  await screen.findByText('问题、方案或候选已变化，已清理旧输入，请重读后重新确认。');
+  await screen.findByText('问题、主题分类、方案或候选已变化，已清理旧输入，请重读后重新确认。');
   expect(screen.queryByRole('dialog')).toBeNull(); expect(h.transport.mock.calls.filter(([path]) => String(path).endsWith('/assign'))).toHaveLength(1);
 });
 it('带原因关闭明确不是本人解决，关闭终态不提供处理或确认', async () => {

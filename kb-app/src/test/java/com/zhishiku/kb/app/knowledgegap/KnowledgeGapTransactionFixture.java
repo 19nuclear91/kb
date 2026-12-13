@@ -10,7 +10,9 @@ import com.zhishiku.kb.app.knowledgegap.service.KnowledgeGapClosureService;
 import com.zhishiku.kb.app.knowledgegap.service.KnowledgeGapCommandService;
 import com.zhishiku.kb.app.knowledgegap.service.KnowledgeGapCreateService;
 import com.zhishiku.kb.app.knowledgegap.service.KnowledgeGapEventService;
+import com.zhishiku.kb.app.knowledgegap.service.KnowledgeGapScopeAccess;
 import com.zhishiku.kb.app.knowledgegap.service.KnowledgeGapSolutionService;
+import com.zhishiku.kb.app.knowledgegap.service.KnowledgeGapScopeAccess;
 import org.aopalliance.intercept.MethodInterceptor;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -72,7 +74,15 @@ final class KnowledgeGapTransactionFixture {
         repository = (KnowledgeGapMapper) factory.getProxy();
         commands = proxy(new KnowledgeGapCommandService(repository, memory.access));
         events = proxy(new KnowledgeGapEventService(repository));
-        creates = proxy(new KnowledgeGapCreateService(memory.access, repository, commands, events));
+        var scopes = new KnowledgeGapScopeAccess(null, null) {
+            @Override
+            public void requireReadableScope(com.zhishiku.kb.app.auth.service.PermissionService.PrincipalHandle actor,
+                                             KnowledgeGapInputs.Creation input) {
+                assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
+                calls.add("scope");
+            }
+        };
+        creates = proxy(new KnowledgeGapCreateService(memory.access, scopes, repository, commands, events));
         assignments = proxy(new KnowledgeGapAssignmentService(memory.access, repository, commands,
                 mock(KnowledgeGapAssigneeService.class), events));
         solutions = proxy(new KnowledgeGapSolutionService(memory.access, repository, commands, events, memory.documents, memory.participants));

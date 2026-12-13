@@ -156,14 +156,18 @@
     <select id="lockActorGuard" resultType="long" useCache="false" timeout="3">
         SELECT reporter_user_id FROM kb_knowledge_gap_actor_guard WHERE reporter_user_id = #{actor} FOR UPDATE
     </select>
+    <select id="lockReadableSpace" resultType="long" useCache="false" timeout="3">
+        SELECT id FROM kb_space WHERE id = #{spaceId} AND archived = FALSE FOR SHARE
+    </select>
     <select id="countOpen" resultType="long" useCache="false" timeout="3">
         SELECT count(*) FROM kb_knowledge_gap WHERE reporter_user_id = #{actor}
             AND state IN ('SUBMITTED', 'IN_PROGRESS', 'AWAITING_CONFIRMATION')
     </select>
     <select id="create" resultMap="gap" affectData="true" flushCache="true" useCache="false" timeout="3">
         INSERT INTO kb_knowledge_gap AS g (reporter_user_id, category, source, description, consent_version,
-            state, version, assignment_epoch, queue_event_id)
+            space_id, document_id, state, version, assignment_epoch, queue_event_id)
         VALUES (#{actor}, #{input.category}, #{input.source}, #{input.description}, #{consentVersion},
+            #{input.spaceId,jdbcType=BIGINT}, #{input.documentId,jdbcType=BIGINT},
             'SUBMITTED', 0, 0, #{eventId}) RETURNING <include refid="gapColumns"/>
     </select>
     <update id="advance" timeout="3">
@@ -172,6 +176,11 @@
             pending_solution_id = #{workflow.pendingSolutionId,jdbcType=OTHER},
             queue_event_id = #{workflow.queueEventId,jdbcType=OTHER}, updated_at = now()
         WHERE g.id = #{gapId} AND g.version = #{expectedVersion} AND <include refid="visible"/>
+    </update>
+    <update id="updateTopicClassification" timeout="3">
+        UPDATE kb_knowledge_gap SET current_topic_id = #{topicId,jdbcType=BIGINT}, topic_revision = #{topicRevision}
+        WHERE id = #{gapId} AND topic_revision = #{expectedTopicRevision}
+            AND state NOT IN ('RESOLVED', 'CLOSED', 'WITHDRAWN')
     </update>
     <insert id="insertEntry" timeout="3">
         INSERT INTO kb_knowledge_gap_entry (entry_id, gap_id, position, kind, author_user_id, body, document_id, version_id)

@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zhishiku.kb.app.mapper.health.HealthInsightsMapper">
+    <sql id="authorizationBindings">
+        <bind name="spaceId" value="selection.spaceId"/>
+        <bind name="today" value="selection.asOfDate"/>
+        <bind name="clearance" value="selection.clearanceLevel"/>
+        <bind name="spaceIds" value="selection.visibleSpaceIds"/>
+        <bind name="principalKeys" value="selection.principalKeys"/>
+        <bind name="aclPermission" value="'view'"/>
+    </sql>
+    <sql id="scoreRelation">
+        WITH facts AS (
+            SELECT d.id AS document_id, d.current_version_id,
+                f.responsible_user_id, f.due_date,
+                <include refid="com.zhishiku.kb.app.document.stewardship.mapper.StewardshipMapper.responsibleEligible"/> AS responsible_eligible,
+                current_version.id AS existing_version_id,
+                readable_version.id AS readable_version_id,
+                applicability.effective_from,
+                CASE WHEN readable_version.id IS NOT NULL THEN COALESCE(applicability.until_kind, 'UNDECLARED') END AS until_kind,
+                applicability.effective_until
+            FROM kb_document d
+            LEFT JOIN kb_document_stewardship f ON f.doc_id = d.id
+            LEFT JOIN kb_document_version current_version ON current_version.id = d.current_version_id
+                AND current_version.doc_id = d.id
+            LEFT JOIN kb_document_version readable_version ON readable_version.id = d.current_version_id
+                AND readable_version.doc_id = d.id
+                AND (readable_version.publication_evidence IN ('PUBLISHED', 'OBSERVED_CURRENT')
+                    OR readable_version.publication_protocol = 'LEGACY_COMPAT')
+                AND readable_version.security_level &lt;= #{clearance}
+                AND <include refid="com.zhishiku.kb.app.document.mapper.DocumentMapper.documentAccessPredicate"/>
+            LEFT JOIN kb_document_version_applicability applicability
+                ON applicability.doc_id = d.id AND applicability.version_id = readable_version.id
+            WHERE d.space_id = #{spaceId} AND d.status NOT IN ('deleted', 'archived')
+        ), states AS (
+            SELECT facts.*,
+                CASE WHEN responsible_user_id IS NULL THEN 'UNASSIGNED'
+                    WHEN NOT responsible_eligible THEN 'NEEDS_REASSIGN'
+                    WHEN due_date &lt; #{today} THEN 'OVERDUE'
+                    WHEN due_date &lt;= CAST(#{today} AS DATE) + 30 THEN 'DUE_SOON'
+                    ELSE 'OK' END AS stewardship_state,
+                CASE WHEN readable_version_id IS NULL THEN NULL
+                    WHEN effective_from IS NULL AND until_kind = 'UNDECLARED' THEN 'UNDECLARED'
+                    WHEN effective_from &gt; #{today} THEN 'NOT_YET_EFFECTIVE'
+                    WHEN effective_until &lt; #{today} THEN 'EXPIRED'
+                    WHEN effective_until &lt;= CAST(#{today} AS DATE) + 30 THEN 'EXPIRING_SOON'
+                    ELSE 'EFFECTIVE' END AS applicability_state
+            FROM facts
+        )
+    </sql>
+    <resultMap id="scoreFacts" type="com.zhishiku.kb.app.domain.dto.health.HealthInsightsRows$ScoreFacts">
+        <constructor>
+            <arg column="active_documents" javaType="java.lang.String"/>
+            <arg column="stewardship_unassigned" javaType="java.lang.String"/>
+            <arg column="stewardship_needs_reassign" javaType="java.lang.String"/>
+            <arg column="stewardship_overdue" javaType="java.lang.String"/>
+            <arg column="stewardship_due_soon" javaType="java.lang.String"/>
+            <arg column="stewardship_ok" javaType="java.lang.String"/>
+            <arg column="applicability_expired" javaType="java.lang.String"/>
+            <arg column="applicability_expiring_soon" javaType="java.lang.String"/>
+            <arg column="applicability_effective" javaType="java.lang.String"/>
+            <arg column="applicability_undeclared" javaType="java.lang.String"/>
+            <arg column="applicability_not_yet_effective" javaType="java.lang.String"/>
+            <arg column="no_current_published_version" javaType="java.lang.String"/>
+            <arg column="unreadable_current_version" javaType="java.lang.String"/>
+        </constructor>
+    </resultMap>
+    <select id="scoreFacts" resultMap="scoreFacts" timeout="3" useCache="false" flushCache="true">
+        <include refid="authorizationBindings"/>
+        <include refid="scoreRelation"/>
+        SELECT COUNT(*)::text AS active_documents,
+            COUNT(*) FILTER (WHERE stewardship_state = 'UNASSIGNED')::text AS stewardship_unassigned,
+            COUNT(*) FILTER (WHERE stewardship_state = 'NEEDS_REASSIGN')::text AS stewardship_needs_reassign,
+            COUNT(*) FILTER (WHERE stewardship_state = 'OVERDUE')::text AS stewardship_overdue,
+            COUNT(*) FILTER (WHERE stewardship_state = 'DUE_SOON')::text AS stewardship_due_soon,
+            COUNT(*) FILTER (WHERE stewardship_state = 'OK')::text AS stewardship_ok,
+            COUNT(*) FILTER (WHERE applicability_state = 'EXPIRED')::text AS applicability_expired,
+            COUNT(*) FILTER (WHERE applicability_state = 'EXPIRING_SOON')::text AS applicability_expiring_soon,
+            COUNT(*) FILTER (WHERE applicability_state = 'EFFECTIVE')::text AS applicability_effective,
+            COUNT(*) FILTER (WHERE applicability_state = 'UNDECLARED')::text AS applicability_undeclared,
+            COUNT(*) FILTER (WHERE applicability_state = 'NOT_YET_EFFECTIVE')::text AS applicability_not_yet_effective,
+            COUNT(*) FILTER (WHERE current_version_id IS NULL OR existing_version_id IS NULL
+                OR NOT (EXISTS (SELECT 1 FROM kb_document_version version_evidence
+                    WHERE version_evidence.id = existing_version_id AND version_evidence.doc_id = document_id
+                        AND (version_evidence.publication_evidence IN ('PUBLISHED', 'OBSERVED_CURRENT')
+                            OR version_evidence.publication_protocol = 'LEGACY_COMPAT'))))::text AS no_current_published_version,
+            COUNT(*) FILTER (WHERE existing_version_id IS NOT NULL AND readable_version_id IS NULL
+                AND EXISTS (SELECT 1 FROM kb_document_version version_evidence
+                    WHERE version_evidence.id = existing_version_id AND version_evidence.doc_id = document_id
+                        AND (version_evidence.publication_evidence IN ('PUBLISHED', 'OBSERVED_CURRENT')
+                            OR version_evidence.publication_protocol = 'LEGACY_COMPAT')))::text AS unreadable_current_version
+        FROM states
+    </select>
+    <resultMap id="topicAggregate" type="com.zhishiku.kb.app.domain.dto.health.HealthInsightsRows$TopicAggregate">
+        <constructor>
+            <idArg column="topic_id" javaType="_long"/>
+            <arg column="name" javaType="java.lang.String"/>
+            <arg column="enabled" javaType="_boolean"/>
+            <arg column="question_count" javaType="java.lang.String"/>
+            <arg column="open_question_count" javaType="java.lang.String"/>
+            <arg column="distinct_reporter_count" javaType="java.lang.String"/>
+        </constructor>
+    </resultMap>
+    <select id="topicAggregates" resultMap="topicAggregate" timeout="3" useCache="false" flushCache="true">
+        <bind name="spaceId" value="selection.spaceId"/>
+        <bind name="fromDate" value="selection.fromDate"/>
+        <bind name="throughDate" value="selection.throughDate"/>
+        SELECT topic.id AS topic_id, topic.name, topic.enabled,
+            COUNT(gap.id)::text AS question_count,
+            COUNT(gap.id) FILTER (WHERE gap.state NOT IN ('RESOLVED', 'CLOSED', 'WITHDRAWN'))::text AS open_question_count,
+            COUNT(DISTINCT gap.reporter_user_id)::text AS distinct_reporter_count
+        FROM kb_knowledge_gap gap
+        JOIN kb_knowledge_gap_topic topic ON topic.id = gap.current_topic_id
+        WHERE gap.space_id = #{spaceId}
+            AND gap.state &lt;&gt; 'WITHDRAWN'
+            AND gap.created_at &gt;= CAST(#{fromDate} AS DATE)::timestamp AT TIME ZONE #{selection.businessTimeZone}
+            AND gap.created_at &lt; (CAST(#{throughDate} AS DATE) + 1)::timestamp AT TIME ZONE #{selection.businessTimeZone}
+        GROUP BY topic.id, topic.name, topic.enabled
+        HAVING COUNT(DISTINCT gap.reporter_user_id) &gt;= 3
+        ORDER BY COUNT(gap.id) DESC, topic.id ASC
+    </select>
+</mapper>

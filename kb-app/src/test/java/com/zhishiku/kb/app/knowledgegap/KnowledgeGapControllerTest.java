@@ -15,6 +15,7 @@ import com.zhishiku.kb.app.knowledgegap.service.KnowledgeGapCreateService;
 import com.zhishiku.kb.app.knowledgegap.service.KnowledgeGapQueryService;
 import com.zhishiku.kb.app.knowledgegap.service.KnowledgeGapSolutionQueryService;
 import com.zhishiku.kb.app.knowledgegap.service.KnowledgeGapSolutionService;
+import com.zhishiku.kb.app.knowledgegap.service.KnowledgeGapScopeQueryService;
 import com.zhishiku.kb.app.knowledgegap.web.KnowledgeGapAdvice;
 import com.zhishiku.kb.app.knowledgegap.web.KnowledgeGapAssignmentController;
 import com.zhishiku.kb.app.knowledgegap.web.KnowledgeGapAssigneeController;
@@ -23,6 +24,7 @@ import com.zhishiku.kb.app.knowledgegap.web.KnowledgeGapController;
 import com.zhishiku.kb.app.knowledgegap.web.KnowledgeGapProtocolController;
 import com.zhishiku.kb.app.knowledgegap.web.KnowledgeGapQueryController;
 import com.zhishiku.kb.app.knowledgegap.web.KnowledgeGapSolutionController;
+import com.zhishiku.kb.app.knowledgegap.web.KnowledgeGapScopeController;
 import com.zhishiku.kb.app.query.QueryException;
 import com.zhishiku.kb.app.query.QueryPage;
 import com.zhishiku.kb.common.api.ApiException;
@@ -50,6 +52,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -72,6 +75,7 @@ class KnowledgeGapControllerTest {
     private final KnowledgeGapSolutionQueryService documents = mock(KnowledgeGapSolutionQueryService.class);
     private final KnowledgeGapAssigneeQueryService assignees = mock(KnowledgeGapAssigneeQueryService.class);
     private final KnowledgeGapQueryService queries = mock(KnowledgeGapQueryService.class);
+    private final KnowledgeGapScopeQueryService scopeQueries = mock(KnowledgeGapScopeQueryService.class);
     private final UUID solutionId = UUID.randomUUID();
     private MockMvc mvc;
 
@@ -95,10 +99,13 @@ class KnowledgeGapControllerTest {
         when(queries.list(any())).thenReturn(new QueryPage<>(List.of(), false, null));
         when(queries.queue(any())).thenReturn(new QueryPage<>(List.of(), false, null));
         when(queries.history(anyString(), any())).thenReturn(new QueryPage<>(List.of(), false, null));
+        when(scopeQueries.spaces(any(), any())).thenReturn(new QueryPage<>(List.of(), false, null));
+        when(scopeQueries.documents(any(), anyLong(), any())).thenReturn(new QueryPage<>(List.of(), false, null));
         mvc = MockMvcBuilders.standaloneSetup(new KnowledgeGapController(access, creates),
                         new KnowledgeGapAssignmentController(access, assignments), new KnowledgeGapClosureController(access, closures),
                         new KnowledgeGapSolutionController(access, solutions, documents), new KnowledgeGapAssigneeController(access, assignees),
-                        new KnowledgeGapQueryController(queries), new KnowledgeGapProtocolController(access))
+                        new KnowledgeGapQueryController(queries), new KnowledgeGapProtocolController(access),
+                        new KnowledgeGapScopeController(access, scopeQueries))
                 .setControllerAdvice(new KnowledgeGapAdvice(), new GlobalExceptionHandler())
                 .addFilters(new KnowledgeGapResponseFilter()).build();
     }
@@ -136,6 +143,31 @@ class KnowledgeGapControllerTest {
                     .andExpect(jsonPath("$.data.hasMore").value(false));
         }
         verifyNoInteractions(creates, assignments, closures, solutions);
+    }
+
+    @Test
+    void scopeCandidateEndpointsUseStrictBodiesNoQueryAndNoRequestId() throws Exception {
+        mvc.perform(post("/api/knowledge-gaps/scope-spaces").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nameQuery\":\"平台\",\"limit\":10}"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.items").isArray());
+        mvc.perform(post("/api/knowledge-gaps/scope-spaces/7/documents").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nameQuery\":\"流程\",\"limit\":5}"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.items").isArray());
+
+        for (MockHttpServletRequestBuilder invalid : List.of(
+                post("/api/knowledge-gaps/scope-spaces").contentType(MediaType.APPLICATION_JSON)
+                        .queryParam("nameQuery", "隐藏名称").content("{}"),
+                post("/api/knowledge-gaps/scope-spaces").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nameQuery\":\"平台\",\"private\":true}"),
+                post("/api/knowledge-gaps/scope-spaces/9223372036854775808/documents")
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))) {
+            mvc.perform(invalid).andExpect(status().isBadRequest())
+                    .andExpect(header().string("Cache-Control", "no-store"));
+        }
+        verify(scopeQueries).spaces(any(), any());
+        verify(scopeQueries).documents(any(), org.mockito.ArgumentMatchers.eq(7L), any());
     }
 
     @Test

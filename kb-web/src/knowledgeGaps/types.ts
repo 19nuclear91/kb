@@ -11,6 +11,28 @@ export type GapEntryKind = 'NOTE' | 'RETURN' | 'SOLUTION' | 'REJECT_SOLUTION' | 
 export type ExactInteger = string | number | bigint;
 export interface GapParticipant { readonly userId: string; readonly label: string | null }
 export interface GapDocument { readonly documentId: string; readonly versionId: string; readonly title: string }
+export interface GapScopeSpace { readonly spaceId: string; readonly name: string }
+export interface GapScopeDocument { readonly documentId: string; readonly title: string }
+export interface GapTopic {
+  readonly topicId: string; readonly name: string; readonly enabled: boolean; readonly version: bigint;
+  readonly createdAt: string; readonly updatedAt: string;
+}
+export interface GapTopicCatalogReceipt {
+  readonly topicId: string; readonly resultVersion: bigint; readonly replayed: boolean;
+}
+export interface GapTopicReference { readonly topicId: string; readonly name: string; readonly enabled: boolean }
+export interface GapTopicHistoryItem {
+  readonly revision: bigint; readonly fromTopic: GapTopicReference | null; readonly toTopic: GapTopicReference | null;
+  readonly actor: GapParticipant; readonly occurredAt: string;
+}
+export interface GapTopicHistoryPage {
+  readonly currentTopic: GapTopicReference | null; readonly topicRevision: bigint; readonly items: readonly GapTopicHistoryItem[];
+  readonly hasMore: boolean; readonly nextCursor: string | null;
+}
+export interface GapTopicClassificationReceipt {
+  readonly gapId: string; readonly topicId: string | null; readonly topicRevision: bigint;
+  readonly changed: boolean; readonly replayed: boolean;
+}
 export interface GapEntry {
   readonly entryId: string; readonly position: bigint; readonly kind: GapEntryKind; readonly author: GapParticipant;
   readonly text: string; readonly referenceState: 'NONE' | 'AVAILABLE' | 'UNAVAILABLE';
@@ -54,4 +76,5 @@ export const gapEventLabels: Record<GapEvent, string> = {
 };
 export const gapShareNotice = '仅分享你明确确认的描述，原提问者、当前合格处理人和授权受理人员可读。已分享业务记录会保留，撤回停止处理，不等于删除。请勿粘贴不应分享的内容。';
 export const gapUnknownNotice = '提交结果待核对，服务器可能已经执行。请重读事实，或显式按原内容和原请求标识重试；不会自动重发。';
+export const gapTopicUnknownNotice = '分类提交结果待核对，服务器可能已经执行。请按原主题意图重试，或明确放弃本地核对并重读当前主题事实。';
 export function gapTerminal(state: GapState): boolean { return state === 'RESOLVED' || state === 'CLOSED' || state === 'WITHDRAWN'; }

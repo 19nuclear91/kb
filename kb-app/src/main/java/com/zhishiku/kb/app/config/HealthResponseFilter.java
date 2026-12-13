@@ -10,13 +10,14 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import java.io.IOException;
 
-/** 雷达路径的身份拒绝与异常响应同样禁止缓存。 */
+/** 雷达及洞察路径的身份拒绝与异常响应同样禁止缓存。 */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class HealthResponseFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !PrivateApiResponse.path(request).matches("/api/admin/spaces/[^/]+/health-radar/?");
+        return !PrivateApiResponse.path(request).matches(
+                "/api/admin/spaces/[^/]+/(health-radar|health-insights|health-scans(?:/[^/]+)*)/?");
     }
 
     @Override

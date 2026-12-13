@@ -77,6 +77,31 @@ public class ConflictAdmissionController {
         return privateOk(queries.candidates(StpUtil.getTokenValue(), ConflictInput.candidates(parameters)));
     }
 
+    @GetMapping("/candidates/{documentId}/versions/{versionId}")
+    @Operation(summary = "重新核对候选中的固定版本",
+            description = "仅当该固定版本仍是当前发布版本且当前具备该角色所需授权时返回；MAIN需view/edit，REFERENCE需view，不自动替换新版")
+    @ApiResponse(responseCode = "200", description = "当前角色授权下的固定版本及适用期修订", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", description = "固定ID或角色参数无效")
+    @ApiResponse(responseCode = "401", description = "当前会话无效")
+    @ApiResponse(responseCode = "403", description = "当前身份无法执行查询")
+    @ApiResponse(responseCode = "404", description = "固定版本已变化或当前不可访问")
+    @ApiResponse(responseCode = "503", description = "创建功能未启用或依赖暂不可用")
+    public ResponseEntity<R<ConflictViews.Candidate>> fixedCandidate(
+            @Parameter(name = "documentId", required = true, description = "候选固定文档正整数ID")
+            @PathVariable("documentId")
+            String documentId,
+            @Parameter(name = "versionId", required = true, description = "候选固定版本正整数ID；不自动改用新版")
+            @PathVariable("versionId")
+            String versionId,
+            @Parameter(name = "role", required = true, description = "MAIN需当前view/edit；REFERENCE需当前view",
+                    schema = @Schema(allowableValues = {"MAIN", "REFERENCE"}))
+            @RequestParam
+            MultiValueMap<String, String> parameters
+    ) {
+        return privateOk(queries.fixedCandidate(StpUtil.getTokenValue(), ConflictInput.fixedCandidateRole(parameters),
+                ConflictInput.id(documentId), ConflictInput.id(versionId)));
+    }
+
     @GetMapping("/commands/{requestId}")
     @Operation(summary = "核对本人原请求的最小回执", description = "只核对命令处理事实，不重放操作，也不返回资料内容。")
     @ApiResponse(responseCode = "200", description = "当前本人可核对的命令回执", useReturnTypeSchema = true)

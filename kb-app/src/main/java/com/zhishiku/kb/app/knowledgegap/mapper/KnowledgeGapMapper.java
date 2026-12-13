@@ -39,6 +39,8 @@ public interface KnowledgeGapMapper {
 
     Long lockActorGuard(@Param("actor") long actor);
 
+    Long lockReadableSpace(@Param("spaceId") long spaceId);
+
     long countOpen(@Param("actor") long actor);
 
     KnowledgeGapRows.Gap create(@Param("actor") long actor, @Param("input") KnowledgeGapInputs.Creation input,
@@ -46,6 +48,9 @@ public interface KnowledgeGapMapper {
 
     int advance(@Param("gapId") long gapId, @Param("actor") long actor, @Param("expectedVersion") long expectedVersion,
                 @Param("workflow") KnowledgeGapWorkflow workflow);
+
+    int updateTopicClassification(@Param("gapId") long gapId, @Param("expectedTopicRevision") long expectedTopicRevision,
+                                  @Param("topicId") Long topicId, @Param("topicRevision") long topicRevision);
 
     int insertEntry(@Param("entry") KnowledgeGapRows.Entry entry);
 

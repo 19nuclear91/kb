@@ -10,7 +10,7 @@ import { deferred, json, me, storage } from '../test/fixtures';
 import { safeReturnPath } from '../navigation';
 import { renderHost } from '../test/render';
 import AdminAccessProvider from './AdminAccessProvider.vue';
-import { useAdminAccess } from './access';
+import { perm, useAdminAccess } from './access';
 const moduleLoads = vi.hoisted(() => vi.fn());
 vi.mock('../routing/lazyPage', async importOriginal => {
   const actual = await importOriginal<typeof import('../routing/lazyPage')>();
@@ -48,6 +48,15 @@ const unavailable = () => new Response(null, { status: 503 });
 const empty = { items: [], hasMore: false, nextCursor: null };
 const settle = async () => { await Promise.resolve(); await nextTick(); };
 afterEach(() => { Reflect.deleteProperty(document, 'visibilityState'); });
+
+describe('独立功能权限目录', () => {
+  it('健康扫描和主题维护使用不同的精确权限 code', () => {
+    expect(perm.healthScan).toBe('knowledge:health:scan');
+    expect(perm.gapTopicManage).toBe('knowledge:gap:topic:manage');
+    expect(perm.healthScan).not.toBe(perm.healthRead);
+    expect(perm.gapTopicManage).not.toBe(perm.gapAssign);
+  });
+});
 
 describe('本人权限上下文', () => {
   it('直接地址在身份及管理资格确认前不调用页面加载器，拒绝后保持未加载', async () => {

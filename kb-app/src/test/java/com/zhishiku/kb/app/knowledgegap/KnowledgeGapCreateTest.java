@@ -14,6 +14,7 @@ import com.zhishiku.kb.app.knowledgegap.service.KnowledgeGapAccess;
 import com.zhishiku.kb.app.knowledgegap.service.KnowledgeGapCommandService;
 import com.zhishiku.kb.app.knowledgegap.service.KnowledgeGapCreateService;
 import com.zhishiku.kb.app.knowledgegap.service.KnowledgeGapEventService;
+import com.zhishiku.kb.app.knowledgegap.service.KnowledgeGapScopeAccess;
 import com.zhishiku.kb.app.knowledgegap.web.KnowledgeGapController;
 import com.zhishiku.kb.common.api.ApiException;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,8 +49,9 @@ import static org.mockito.Mockito.when;
 class KnowledgeGapCreateTest {
     private final KnowledgeGapMapper mapper = mock(KnowledgeGapMapper.class);
     private final KnowledgeGapAccess access = mock(KnowledgeGapAccess.class);
+    private final KnowledgeGapScopeAccess scopes = mock(KnowledgeGapScopeAccess.class);
     private final KnowledgeGapCommandService commands = new KnowledgeGapCommandService(mapper, access);
-    private final KnowledgeGapCreateService service = new KnowledgeGapCreateService(access, mapper, commands,
+    private final KnowledgeGapCreateService service = new KnowledgeGapCreateService(access, scopes, mapper, commands,
             new KnowledgeGapEventService(mapper));
     private final KnowledgeGapController controller = new KnowledgeGapController(access, service);
     private final AtomicInteger open = new AtomicInteger();
@@ -135,6 +137,23 @@ class KnowledgeGapCreateTest {
         var changed = new KnowledgeGapInputs.Creation(KnowledgeGapCategory.OTHER, "修改后的描述", KnowledgeGapSource.MANUAL, true);
         assertStatus(409, () -> service.create(changed, "same-request"));
         verify(mapper, times(1)).countOpen(7);
+    }
+
+    @Test
+    void explicitScopeIsValidatedInsideCreationAndReceiptStillContainsOnlyGapFacts() {
+        var scoped = new KnowledgeGapInputs.Creation(KnowledgeGapCategory.OTHER, "范围问题",
+                KnowledgeGapSource.MANUAL, true, 9007199254740993L, 9007199254740995L);
+
+        var first = service.create(scoped, "scoped-request");
+        var replay = service.create(scoped, "scoped-request");
+
+        assertThat(first.gapId()).isEqualTo(replay.gapId());
+        assertThat(replay.replayed()).isTrue();
+        verify(scopes, times(1)).requireReadableScope(any(), eq(scoped));
+        var captured = ArgumentCaptor.forClass(KnowledgeGapInputs.Creation.class);
+        verify(mapper).create(eq(7L), captured.capture(), eq("GAP_SHARE_V1"), any());
+        assertThat(captured.getValue().spaceId()).isEqualTo(9007199254740993L);
+        assertThat(captured.getValue().documentId()).isEqualTo(9007199254740995L);
     }
 
     @Test

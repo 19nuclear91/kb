@@ -83,6 +83,9 @@ logging:
     com.zhishiku.kb.app.mapper.subscription: "OFF"
 
 kb:
+  health:
+    scan:
+      min-cosine-similarity: ${KB_HEALTH_SCAN_MIN_COSINE_SIMILARITY:}
   knowledge-subscriptions:
     derivation-enabled: ${KB_KNOWLEDGE_SUBSCRIPTIONS_DERIVATION_ENABLED:true}
     scan-delay-ms: ${KB_KNOWLEDGE_SUBSCRIPTIONS_SCAN_DELAY_MS:5000}

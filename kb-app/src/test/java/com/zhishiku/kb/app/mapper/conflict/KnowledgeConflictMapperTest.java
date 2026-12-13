@@ -133,6 +133,26 @@ class KnowledgeConflictMapperTest {
     }
 
     @Test
+    void fixedCandidateQueryUsesExactCurrentVersionAndRoleSpecificGrants() throws Exception {
+        var configuration = MapperRowStub.configuration("/mapper/conflict/KnowledgeConflictMapper.xml");
+        var mainParameters = Map.<String, Object>of("principalKeys", List.of("1:7"), "clearance", (short) 2,
+                "requireEdit", true, "documentId", 9007199254740993L, "versionId", 9007199254740995L);
+        String main = configuration.getMappedStatement(NAMESPACE + "candidateByIdentity")
+                .getBoundSql(mainParameters).getSql();
+        assertThat(main).contains("d.id = ?", "v.id = ?", "v.id = d.current_version_id", "permission = 'edit'")
+                .doesNotContain("ORDER BY", "LIMIT");
+        assertThat(BoundValues.values(configuration, NAMESPACE + "candidateByIdentity", mainParameters))
+                .contains(9007199254740993L, 9007199254740995L);
+
+        var referenceParameters = Map.<String, Object>of("principalKeys", List.of("1:7"), "clearance", (short) 2,
+                "requireEdit", false, "documentId", 22L, "versionId", 33L);
+        String reference = configuration.getMappedStatement(NAMESPACE + "candidateByIdentity")
+                .getBoundSql(referenceParameters).getSql();
+        assertThat(reference).contains("d.id = ?", "v.id = ?", "permission = 'view'")
+                .doesNotContain("permission = 'edit'");
+    }
+
+    @Test
     void liveCommandReceiptRequiresOwnerAndUnexpiredPersonalContent() throws Exception {
         var configuration = MapperRowStub.configuration("/mapper/conflict/KnowledgeConflictMapper.xml");
         var parameters = Map.of("requestHash", "a".repeat(64), "ownerUserId", 29L);

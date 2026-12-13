@@ -139,6 +139,10 @@ export function candidates(session: Session, role: 'MAIN' | 'REFERENCE', keyword
   const query = new URLSearchParams({ role, keyword, limit: '20' }); if (cursor) query.set('cursor', cursor);
   return call(session, `${root}/candidates?${query}`, signal, value => page(value, source));
 }
+export function fixedCandidate(session: Session, role: 'MAIN' | 'REFERENCE', documentId: string, versionId: string, signal: AbortSignal) {
+  const path = `${root}/candidates/${positiveId(documentId)}/versions/${positiveId(versionId)}?role=${role}`;
+  return call(session, path, signal, source);
+}
 export function history(session: Session, cursor: string | null, signal: AbortSignal) {
   return call(session, `${root}?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, signal, value => page(value, summary));
 }

@@ -66,6 +66,30 @@ public class KnowledgeGapAccess {
         });
     }
 
+    /** 当前 assign 且可读，或当前仍有 handle 资格的负责人，才可设置主主题。 */
+    public void requireClassification(PermissionService.PrincipalHandle handle, KnowledgeGapRows.Gap gap) {
+        guarded(() -> {
+            requireVisibility(handle, gap);
+            boolean assign = has(handle, Permission.KNOWLEDGE_GAP_ASSIGN);
+            boolean handler = currentHandler(handle, gap);
+            if (!assign && !handler) {
+                throw ApiException.forbidden("知识问题单分类操作被拒绝");
+            }
+            return null;
+        });
+    }
+
+    /** 全局候选名称只向具备问题受理或处理功能资格的当前身份开放。 */
+    public void requireClassificationEligibility(PermissionService.PrincipalHandle handle) {
+        guarded(() -> {
+            handle.requireEnabled();
+            if (!has(handle, Permission.KNOWLEDGE_GAP_ASSIGN) && !has(handle, Permission.KNOWLEDGE_GAP_HANDLE)) {
+                throw ApiException.forbidden("知识问题单分类候选读取被拒绝");
+            }
+            return null;
+        });
+    }
+
     /** 新写入锁内复核和匹配重放均调用；这里不重做状态前置条件。 */
     public void requireAction(PermissionService.PrincipalHandle handle, KnowledgeGapRows.Gap gap,
                               KnowledgeGapAction action) {

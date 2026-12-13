@@ -1,0 +1,365 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="com.zhishiku.kb.app.mapper.health.HealthScanMapper">
+    <resultMap id="taskRow" type="com.zhishiku.kb.app.domain.dto.health.HealthScanRows$Task">
+        <constructor>
+            <idArg column="scan_id" javaType="java.util.UUID" typeHandler="com.zhishiku.kb.app.config.UuidTypeHandler"/>
+            <arg column="request_id" javaType="java.util.UUID" typeHandler="com.zhishiku.kb.app.config.UuidTypeHandler"/>
+            <arg column="initiator_user_id" javaType="_long"/>
+            <arg column="initiator_auth_epoch" javaType="_long"/>
+            <arg column="space_id" javaType="_long"/>
+            <arg column="embedding_profile_id" javaType="java.lang.String"/>
+            <arg column="embedding_epoch" javaType="_long"/>
+            <arg column="config_fingerprint" javaType="java.lang.String"/>
+            <arg column="min_cosine_similarity" javaType="_double"/>
+            <arg column="source_limit" javaType="_int"/>
+            <arg column="chunk_limit" javaType="_int"/>
+            <arg column="neighbors_per_source" javaType="_int"/>
+            <arg column="candidate_limit" javaType="_int"/>
+            <arg column="state" javaType="java.lang.String"/>
+            <arg column="result_current" javaType="_boolean"/>
+            <arg column="claim_token" javaType="_long"/>
+            <arg column="lease_owner" javaType="java.util.UUID" typeHandler="com.zhishiku.kb.app.config.UuidTypeHandler"/>
+            <arg column="lease_until" javaType="java.time.OffsetDateTime"/>
+            <arg column="attempts" javaType="_int"/>
+            <arg column="deadline_at" javaType="java.time.OffsetDateTime"/>
+            <arg column="created_at" javaType="java.time.OffsetDateTime"/>
+            <arg column="started_at" javaType="java.time.OffsetDateTime"/>
+            <arg column="finished_at" javaType="java.time.OffsetDateTime"/>
+        </constructor>
+    </resultMap>
+
+    <sql id="taskColumns">
+        scan_id, request_id, initiator_user_id, initiator_auth_epoch, space_id,
+        embedding_profile_id, embedding_epoch, config_fingerprint, min_cosine_similarity,
+        source_limit, chunk_limit, neighbors_per_source, candidate_limit, state, result_current,
+        claim_token, lease_owner, lease_until, attempts, deadline_at, created_at, started_at, finished_at
+    </sql>
+
+    <select id="byRequestId" resultMap="taskRow">
+        SELECT <include refid="taskColumns"/> FROM kb_health_scan WHERE request_id = #{requestId}
+    </select>
+
+    <select id="activeBySpace" resultMap="taskRow">
+        SELECT <include refid="taskColumns"/> FROM kb_health_scan
+         WHERE space_id = #{spaceId} AND state IN ('QUEUED', 'RUNNING')
+    </select>
+
+    <select id="latestAttemptBySpace" resultMap="taskRow" useCache="false">
+        SELECT <include refid="taskColumns"/> FROM kb_health_scan
+         WHERE space_id = #{spaceId}
+         ORDER BY created_at DESC, scan_id DESC
+         LIMIT 1
+    </select>
+
+    <select id="currentResultBySpace" resultMap="taskRow" useCache="false">
+        SELECT <include refid="taskColumns"/> FROM kb_health_scan
+         WHERE space_id = #{spaceId} AND result_current = TRUE AND state = 'SUCCEEDED'
+    </select>
+
+    <insert id="insertScan">
+        INSERT INTO kb_health_scan (
+            scan_id, request_id, initiator_user_id, initiator_auth_epoch, space_id,
+            embedding_profile_id, embedding_epoch, config_fingerprint, min_cosine_similarity,
+            source_limit, chunk_limit, neighbors_per_source, candidate_limit, state, deadline_at
+        ) VALUES (
+            #{scan.scanId}, #{scan.requestId}, #{scan.initiatorUserId}, #{scan.initiatorAuthEpoch}, #{scan.spaceId},
+            #{scan.embeddingProfileId}, #{scan.embeddingEpoch}, #{scan.configFingerprint},
+            #{scan.minCosineSimilarity}, #{scan.sourceLimit}, #{scan.chunkLimit},
+            #{scan.neighborsPerSource}, #{scan.candidateLimit}, 'QUEUED',
+            clock_timestamp() + make_interval(secs => #{scan.deadlineSeconds})
+        )
+    </insert>
+
+    <select id="readableSources" resultType="com.zhishiku.kb.common.conversation.SourceKey" useCache="false" timeout="4">
+        SELECT d.id AS document_id, v.id AS version_id
+          FROM kb_document d
+          JOIN kb_space s ON s.id = d.space_id AND s.archived = FALSE
+          JOIN kb_document_version v ON v.id = d.current_version_id AND v.doc_id = d.id
+         WHERE d.space_id = #{spaceId} AND d.status = 'published'
+           AND d.security_level &lt;= #{clearance}
+           AND v.publication_evidence IN ('PUBLISHED', 'OBSERVED_CURRENT')
+           AND v.index_status = 'indexed'
+           AND v.indexed_profile_id = #{profileId} AND v.indexed_fingerprint = #{fingerprint}
+           AND v.indexed_epoch = #{epoch}
+           AND EXISTS (
+               SELECT 1 FROM kb_doc_chunk c
+                WHERE c.doc_id = d.id AND c.version_id = v.id AND c.space_id = d.space_id
+                  AND c.security_level &lt;= #{clearance} AND c.embedding_profile_id = #{profileId}
+                  AND c.embedding IS NOT NULL AND vector_dims(c.embedding) = 1024
+           )
+           AND v.indexed_chunk_count = (
+               SELECT count(*) FROM kb_doc_chunk c
+                WHERE c.doc_id = d.id AND c.version_id = v.id AND c.space_id = d.space_id
+                  AND c.embedding_profile_id = #{profileId}
+                  AND c.embedding IS NOT NULL AND vector_dims(c.embedding) = 1024
+           )
+           AND (
+               <choose>
+                   <when test="spaceIds != null and spaceIds.size() > 0">
+                       d.space_id IN
+                       <foreach collection="spaceIds" item="visibleSpaceId" open="(" separator="," close=")">
+                           #{visibleSpaceId}
+                       </foreach>
+                   </when>
+                   <otherwise>FALSE</otherwise>
+               </choose>
+               <if test="principalKeys != null and principalKeys.size() > 0">
+                   OR EXISTS (
+                       SELECT 1 FROM kb_document_acl a
+                        WHERE a.doc_id = d.id AND a.permission = 'view'
+                          AND a.principal_key IN
+                          <foreach collection="principalKeys" item="principalKey" open="(" separator="," close=")">
+                              #{principalKey}
+                          </foreach>
+                   )
+               </if>
+         )
+         ORDER BY d.id
+         LIMIT #{sourceLimit}
+         FOR SHARE OF d, s, v
+    </select>
+
+    <insert id="insertSources">
+        INSERT INTO kb_health_scan_source (scan_id, space_id, document_id, version_id)
+        VALUES
+        <foreach collection="sources" item="source" separator=",">
+            (#{scanId}, #{spaceId}, #{source.documentId}, #{source.versionId})
+        </foreach>
+    </insert>
+
+    <resultMap id="sourceKeyRow" type="com.zhishiku.kb.common.conversation.SourceKey">
+        <constructor>
+            <idArg column="document_id" javaType="_long"/>
+            <arg column="version_id" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="neighborRow" type="com.zhishiku.kb.app.domain.dto.health.HealthScanRows$Neighbor">
+        <constructor>
+            <idArg column="query_chunk_id" javaType="_long"/>
+            <arg column="query_document_id" javaType="_long"/>
+            <arg column="query_version_id" javaType="_long"/>
+            <arg column="neighbor_document_id" javaType="java.lang.Long"/>
+            <arg column="neighbor_version_id" javaType="java.lang.Long"/>
+            <arg column="cosine_distance" javaType="java.lang.Double"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="candidateReadRow" type="com.zhishiku.kb.app.domain.dto.health.HealthScanRows$CandidateRead">
+        <constructor>
+            <idArg column="left_document_id" javaType="_long"/>
+            <arg column="left_version_id" javaType="_long"/>
+            <arg column="right_document_id" javaType="_long"/>
+            <arg column="right_version_id" javaType="_long"/>
+            <arg column="sort_order" javaType="_int"/>
+            <arg column="left_current" javaType="_boolean"/>
+            <arg column="right_current" javaType="_boolean"/>
+        </constructor>
+    </resultMap>
+
+    <select id="sources" resultMap="sourceKeyRow" useCache="false">
+        SELECT document_id, version_id FROM kb_health_scan_source
+         WHERE scan_id = #{scanId} ORDER BY document_id
+    </select>
+
+    <select id="currentReadableSources" resultMap="sourceKeyRow" useCache="false" timeout="4">
+        SELECT source.document_id, source.version_id
+          FROM kb_health_scan_source source
+          JOIN kb_document d ON d.id = source.document_id AND d.space_id = source.space_id
+          JOIN kb_space s ON s.id = d.space_id AND s.archived = FALSE
+          JOIN kb_document_version v ON v.id = source.version_id AND v.doc_id = d.id
+         WHERE source.scan_id = #{scanId} AND source.space_id = #{spaceId}
+           AND d.status = 'published' AND d.current_version_id = source.version_id
+           AND d.security_level &lt;= #{clearance}
+           AND v.publication_evidence IN ('PUBLISHED', 'OBSERVED_CURRENT') AND v.index_status = 'indexed'
+           AND v.indexed_profile_id = #{profileId} AND v.indexed_fingerprint = #{fingerprint}
+           AND v.indexed_epoch = #{epoch}
+           AND EXISTS (
+               SELECT 1 FROM kb_doc_chunk c
+                WHERE c.doc_id = d.id AND c.version_id = source.version_id AND c.space_id = d.space_id
+                  AND c.security_level &lt;= #{clearance} AND c.embedding_profile_id = #{profileId}
+                  AND c.embedding IS NOT NULL AND vector_dims(c.embedding) = 1024
+           )
+           AND v.indexed_chunk_count = (
+               SELECT count(*) FROM kb_doc_chunk c
+                WHERE c.doc_id = d.id AND c.version_id = source.version_id AND c.space_id = d.space_id
+                  AND c.embedding_profile_id = #{profileId}
+                  AND c.embedding IS NOT NULL AND vector_dims(c.embedding) = 1024
+           )
+           AND (
+               <choose>
+                   <when test="spaceIds != null and spaceIds.size() > 0">
+                       d.space_id IN
+                       <foreach collection="spaceIds" item="visibleSpaceId" open="(" separator="," close=")">
+                           #{visibleSpaceId}
+                       </foreach>
+                   </when>
+                   <otherwise>FALSE</otherwise>
+               </choose>
+               <if test="principalKeys != null and principalKeys.size() > 0">
+                   OR EXISTS (
+                       SELECT 1 FROM kb_document_acl a
+                        WHERE a.doc_id = d.id AND a.permission = 'view'
+                          AND a.principal_key IN
+                          <foreach collection="principalKeys" item="principalKey" open="(" separator="," close=")">
+                              #{principalKey}
+                          </foreach>
+                   )
+               </if>
+         )
+         ORDER BY source.document_id
+         FOR SHARE OF d, s, v
+    </select>
+
+    <select id="nearestNeighbors" resultMap="neighborRow" timeout="5" useCache="false">
+        WITH query_chunks AS MATERIALIZED (
+            SELECT c.id AS query_chunk_id, c.doc_id AS query_document_id, c.version_id AS query_version_id,
+                   c.embedding
+              FROM kb_doc_chunk c
+              JOIN kb_health_scan_source source
+                ON source.scan_id = #{scanId} AND source.document_id = c.doc_id AND source.version_id = c.version_id
+             WHERE c.space_id = #{spaceId} AND c.embedding_profile_id = #{profileId}
+               AND c.embedding IS NOT NULL AND vector_dims(c.embedding) = 1024
+               AND c.security_level &lt;= #{clearance}
+               AND c.id &gt; #{afterChunkId}
+             ORDER BY c.id
+             LIMIT #{queryChunkLimit}
+        )
+        SELECT query.query_chunk_id, query.query_document_id, query.query_version_id,
+               neighbor.document_id AS neighbor_document_id, neighbor.version_id AS neighbor_version_id,
+               neighbor.cosine_distance
+          FROM query_chunks query
+          LEFT JOIN LATERAL (
+              SELECT c.doc_id AS document_id, c.version_id,
+                     c.embedding &lt;=&gt; query.embedding AS cosine_distance
+                FROM kb_doc_chunk c
+                JOIN kb_health_scan_source source
+                  ON source.scan_id = #{scanId} AND source.document_id = c.doc_id AND source.version_id = c.version_id
+               WHERE c.space_id = #{spaceId} AND c.doc_id &lt;&gt; query.query_document_id
+                 AND c.embedding_profile_id = #{profileId} AND c.embedding IS NOT NULL
+                 AND vector_dims(c.embedding) = 1024
+                 AND c.security_level &lt;= #{clearance}
+               ORDER BY c.embedding &lt;=&gt; query.embedding
+               LIMIT #{neighborsPerSource}
+          ) neighbor ON TRUE
+         ORDER BY query.query_chunk_id, neighbor.cosine_distance, neighbor.document_id
+    </select>
+
+    <select id="byId" resultMap="taskRow">
+        SELECT <include refid="taskColumns"/> FROM kb_health_scan WHERE scan_id = #{scanId}
+    </select>
+
+    <select id="lockById" resultMap="taskRow" useCache="false" flushCache="true" timeout="3">
+        SELECT <include refid="taskColumns"/> FROM kb_health_scan WHERE scan_id = #{scanId} FOR UPDATE
+    </select>
+
+    <select id="candidateRows" resultMap="candidateReadRow" useCache="false" timeout="4">
+        SELECT candidate.left_document_id, candidate.left_version_id,
+               candidate.right_document_id, candidate.right_version_id, candidate.sort_order,
+               (left_document.id IS NOT NULL AND left_document.space_id = candidate.space_id
+                   AND left_space.archived = FALSE AND left_document.status = 'published'
+                   AND left_document.current_version_id = candidate.left_version_id) AS left_current,
+               (right_document.id IS NOT NULL AND right_document.space_id = candidate.space_id
+                   AND right_space.archived = FALSE AND right_document.status = 'published'
+                   AND right_document.current_version_id = candidate.right_version_id) AS right_current
+          FROM kb_health_scan_candidate candidate
+          JOIN kb_health_scan task ON task.scan_id = candidate.scan_id AND task.space_id = candidate.space_id
+               AND task.result_current = TRUE AND task.state = 'SUCCEEDED'
+          LEFT JOIN kb_document left_document ON left_document.id = candidate.left_document_id
+          LEFT JOIN kb_space left_space ON left_space.id = left_document.space_id
+          LEFT JOIN kb_document right_document ON right_document.id = candidate.right_document_id
+          LEFT JOIN kb_space right_space ON right_space.id = right_document.space_id
+         WHERE candidate.scan_id = #{scanId} AND candidate.space_id = #{spaceId}
+         ORDER BY candidate.sort_order
+         LIMIT #{limit}
+    </select>
+
+    <update id="expireDeadlineTasks">
+        UPDATE kb_health_scan SET state = 'FAILED', lease_owner = NULL, lease_until = NULL,
+            finished_at = clock_timestamp()
+         WHERE state IN ('QUEUED', 'RUNNING') AND deadline_at &lt;= clock_timestamp()
+    </update>
+
+    <delete id="deleteTerminalSources">
+        DELETE FROM kb_health_scan_source source
+         USING kb_health_scan task
+         WHERE source.scan_id = task.scan_id
+           AND (task.state IN ('FAILED', 'CANCELLED') OR (task.state = 'SUCCEEDED' AND task.result_current = FALSE))
+    </delete>
+
+    <select id="claimNext" resultMap="taskRow" useCache="false" flushCache="true" timeout="3">
+        WITH candidate AS (
+            SELECT scan_id FROM kb_health_scan
+             WHERE deadline_at &gt; clock_timestamp()
+               AND (state = 'QUEUED' OR (state = 'RUNNING' AND lease_until &lt;= clock_timestamp()))
+             ORDER BY created_at, scan_id
+             FOR UPDATE SKIP LOCKED
+             LIMIT 1
+        )
+        UPDATE kb_health_scan task SET state = 'RUNNING', started_at = COALESCE(task.started_at, clock_timestamp()),
+            claim_token = task.claim_token + 1, lease_owner = #{owner},
+            lease_until = LEAST(task.deadline_at, clock_timestamp() + make_interval(secs => #{leaseSeconds})),
+            attempts = task.attempts + 1
+          FROM candidate
+         WHERE task.scan_id = candidate.scan_id
+        RETURNING task.scan_id, task.request_id, task.initiator_user_id, task.initiator_auth_epoch, task.space_id,
+            task.embedding_profile_id, task.embedding_epoch, task.config_fingerprint, task.min_cosine_similarity,
+            task.source_limit, task.chunk_limit, task.neighbors_per_source, task.candidate_limit, task.state,
+            task.result_current, task.claim_token, task.lease_owner, task.lease_until, task.attempts,
+            task.deadline_at, task.created_at, task.started_at, task.finished_at
+    </select>
+
+    <update id="releaseClaim">
+        UPDATE kb_health_scan SET state = CASE WHEN deadline_at &lt;= clock_timestamp() THEN 'FAILED' ELSE 'QUEUED' END,
+            lease_owner = NULL, lease_until = NULL,
+            finished_at = CASE WHEN deadline_at &lt;= clock_timestamp() THEN clock_timestamp() ELSE NULL END
+         WHERE scan_id = #{scanId} AND state = 'RUNNING' AND lease_owner = #{owner}
+           AND claim_token = #{claimToken}
+    </update>
+
+    <delete id="failClaim">
+        WITH failed AS (
+            UPDATE kb_health_scan SET state = 'FAILED', result_current = FALSE,
+                lease_owner = NULL, lease_until = NULL, finished_at = clock_timestamp()
+             WHERE scan_id = #{scanId} AND state = 'RUNNING' AND lease_owner = #{owner}
+               AND claim_token = #{claimToken}
+            RETURNING scan_id
+        )
+        DELETE FROM kb_health_scan_source source USING failed
+         WHERE source.scan_id = failed.scan_id
+    </delete>
+
+    <update id="retireCurrentResult">
+        UPDATE kb_health_scan SET result_current = FALSE
+         WHERE space_id = #{spaceId} AND result_current = TRUE
+    </update>
+
+    <delete id="deleteRetiredSources">
+        DELETE FROM kb_health_scan_source source
+         USING kb_health_scan task
+         WHERE source.scan_id = task.scan_id AND task.space_id = #{spaceId}
+           AND task.scan_id &lt;&gt; #{currentScanId} AND task.result_current = FALSE
+           AND task.state = 'SUCCEEDED'
+    </delete>
+
+    <insert id="insertCandidates">
+        INSERT INTO kb_health_scan_candidate (
+            scan_id, space_id, left_document_id, left_version_id, right_document_id, right_version_id, sort_order
+        ) VALUES
+        <foreach collection="candidates" item="candidate" separator=",">
+            (#{scanId}, #{spaceId}, #{candidate.leftDocumentId}, #{candidate.leftVersionId},
+             #{candidate.rightDocumentId}, #{candidate.rightVersionId}, #{candidate.sortOrder})
+        </foreach>
+    </insert>
+
+    <update id="succeedClaim">
+        UPDATE kb_health_scan SET state = 'SUCCEEDED', result_current = TRUE,
+            lease_owner = NULL, lease_until = NULL, finished_at = clock_timestamp()
+         WHERE scan_id = #{scanId} AND state = 'RUNNING' AND lease_owner = #{owner}
+           AND claim_token = #{claimToken} AND lease_until &gt; clock_timestamp()
+           AND deadline_at &gt; clock_timestamp()
+    </update>
+</mapper>

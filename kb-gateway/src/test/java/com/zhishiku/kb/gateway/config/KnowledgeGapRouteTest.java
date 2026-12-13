@@ -28,6 +28,7 @@ class KnowledgeGapRouteTest {
         for (boolean dev : new boolean[]{false, true}) {
             var routes = routes(dev);
             for (String path : List.of("/api/knowledge-gaps", "/api/knowledge-gaps/123", "/api/knowledge-gaps/123/history",
+                    "/api/knowledge-gaps/scope-spaces", "/api/knowledge-gaps/scope-spaces/7/documents",
                     "/api/knowledge-gaps/123/solutions", "/api/knowledge-gaps/invalid/unknown",
                     "/api/admin/knowledge-gaps", "/api/admin/knowledge-gaps/123/assignees/search",
                     "/api/answer-cards", "/api/answer-cards/search", "/api/answer-cards/1/revisions/2",
@@ -37,7 +38,9 @@ class KnowledgeGapRouteTest {
                     "/api/knowledge-digests", "/api/knowledge-digests/id/documents/1",
                     "/api/knowledge-conflict-checks", "/api/knowledge-conflict-checks/candidates",
                     "/api/knowledge-conflict-checks/51", "/api/knowledge-conflict-checks/51/findings/81/reviews",
-                    "/api/knowledge-conflict-checks/51/cancel", "/api/knowledge-conflict-checks/commands/uuid")) {
+                    "/api/knowledge-conflict-checks/51/cancel", "/api/knowledge-conflict-checks/commands/uuid",
+                    "/api/admin/spaces/9/health-radar", "/api/admin/spaces/9/health-insights",
+                    "/api/admin/spaces/9/health-scans", "/api/admin/spaces/9/health-scans/scan-id")) {
                 for (HttpMethod method : List.of(HttpMethod.GET, HttpMethod.POST, HttpMethod.PUT, HttpMethod.PATCH,
                         HttpMethod.DELETE, HttpMethod.OPTIONS)) {
                     var exchange = MockServerWebExchange.from(MockServerHttpRequest.method(method, URI.create(path)));

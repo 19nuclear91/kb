@@ -47,6 +47,7 @@ export const routes: RouteRecordRaw[] = [
       page('/admin/identity/lifecycle', 'LifecyclePage', { code: perm.lifecycleRead, title: '员工生命周期' }),
       page('/admin/knowledge-gaps', 'KnowledgeGapQueuePage', { code: perm.gapRead, title: '知识问题受理' }),
       page('/admin/knowledge-gaps/:gapId', 'KnowledgeGapReceptionPage', { code: perm.gapRead, title: '知识问题受理详情' }),
+      page('/admin/knowledge-gap-topics', 'KnowledgeGapTopicsPage', { code: perm.gapTopicManage, title: '知识问题主题目录' }),
       page('/admin/users', 'UsersPage', { code: perm.userRead, title: '账号管理' }),
       page('/admin/departments', 'DepartmentsPage', { code: perm.deptRead, title: '部门管理' }),
       page('/admin/roles', 'RolesPage', { code: perm.roleRead, title: '角色管理' }),

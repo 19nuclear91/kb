@@ -21,6 +21,28 @@
         FROM kb_document d JOIN kb_document_version v ON v.doc_id = d.id
         WHERE d.id = #{documentId} AND v.id = #{versionId} AND <include refid="authorizedPublishedVersion"/>
     </select>
+    <select id="visibleFixedSources" resultMap="reference" useCache="false" timeout="5">
+        <bind name="aclPermission" value="'view'"/>
+        SELECT d.id AS document_id, v.id AS version_id, d.title, v.publication_evidence
+          FROM kb_document d
+          JOIN kb_space s ON s.id = d.space_id AND s.archived = FALSE
+          JOIN kb_document_version v ON v.doc_id = d.id
+         WHERE d.status NOT IN ('deleted', 'archived') AND d.security_level &lt;= #{clearance}
+           AND <include refid="com.zhishiku.kb.app.document.mapper.DocumentMapper.documentAccessPredicate"/>
+           AND <include refid="com.zhishiku.kb.app.document.mapper.DocumentMapper.versionInteractivePredicate"/>
+           AND <include refid="com.zhishiku.kb.app.document.mapper.DocumentMapper.commentTargetEvidence"/>
+           AND (
+               <choose>
+                   <when test="sources != null and sources.size() > 0">
+                       <foreach collection="sources" item="source" separator=" OR ">
+                           (d.id = #{source.documentId} AND v.id = #{source.versionId})
+                       </foreach>
+                   </when>
+                   <otherwise>FALSE</otherwise>
+               </choose>
+           )
+         ORDER BY d.id, v.id
+    </select>
     <select id="candidates" resultMap="reference" useCache="false" timeout="3">
         <bind name="aclPermission" value="'view'"/>
         SELECT d.id AS document_id, v.id AS version_id, d.title, v.publication_evidence

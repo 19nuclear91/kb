@@ -185,6 +185,8 @@ class AdminBootstrapRunnerTest {
         verify(rolePermissions).grantPermission(11L, "knowledge:gap:assign");
         verify(rolePermissions).grantPermission(11L, "knowledge:gap:handle");
         verify(rolePermissions).grantPermission(11L, "knowledge:gap:close");
+        verify(rolePermissions).grantPermission(11L, "knowledge:health:scan");
+        verify(rolePermissions).grantPermission(11L, "knowledge:gap:topic:manage");
 
         ArgumentCaptor<String> requestIds = ArgumentCaptor.forClass(String.class);
         verify(audit, times(Permission.codes().size() + 4)).success(any(), requestIds.capture(), isNull(), any(),
@@ -284,7 +286,8 @@ class AdminBootstrapRunnerTest {
                                 && !code.equals("identity:external:read") && !code.startsWith("ai:")
                                 && !code.startsWith("identity:lifecycle:") && !code.startsWith("identity:emergency:")
                                 && !code.equals("operations:reports:read") && !code.startsWith("document:tag:")
-                                && !code.startsWith("knowledge:gap:")).toList());
+                                && !code.startsWith("knowledge:gap:")
+                                && !code.equals("knowledge:health:scan")).toList());
         when(mapper.findIdentityByUsername(USERNAME)).thenReturn(credential(31L));
         when(mapper.findIdentity(31L)).thenReturn(new IdentityRecord(31L, USERNAME, "系统管理员",
                 21L, (short) 1, true, 0L, null, null));
@@ -312,9 +315,11 @@ class AdminBootstrapRunnerTest {
                 && event.getFormattedMessage().contains("identity:lifecycle:restore")
                 && event.getFormattedMessage().contains("identity:emergency:manage")
                 && event.getFormattedMessage().contains("knowledge:gap:read")
-                && event.getFormattedMessage().contains("knowledge:gap:assign")
-                && event.getFormattedMessage().contains("knowledge:gap:handle")
-                && event.getFormattedMessage().contains("knowledge:gap:close"));
+                 && event.getFormattedMessage().contains("knowledge:gap:assign")
+                 && event.getFormattedMessage().contains("knowledge:gap:handle")
+                 && event.getFormattedMessage().contains("knowledge:gap:close")
+                 && event.getFormattedMessage().contains("knowledge:health:scan")
+                 && event.getFormattedMessage().contains("knowledge:gap:topic:manage"));
     }
 
     private static List<UserRolePermission> qualifiedUser() {

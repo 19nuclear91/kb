@@ -10,14 +10,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 class AiQueryCacheFilterTest {
     @Test
     void healthRadarSuccessAndEveryFailureRemainPrivate() {
-        for (int status : java.util.List.of(200, 400, 401, 403, 404, 405, 409, 503)) {
-            var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/admin/spaces/2/health-radar"));
-            new AiQueryCacheFilter().filter(exchange, current -> {
-                current.getResponse().setStatusCode(org.springframework.http.HttpStatusCode.valueOf(status));
-                current.getResponse().getHeaders().setCacheControl("public");
-                return current.getResponse().setComplete();
-            }).block(java.time.Duration.ofSeconds(1));
-            assertThat(exchange.getResponse().getHeaders().getCacheControl()).isEqualTo("no-store");
+        for (String path : java.util.List.of("/api/admin/spaces/2/health-radar", "/api/admin/spaces/2/health-insights",
+                "/api/admin/spaces/2/health-scans", "/api/admin/spaces/2/health-scans/abc")) {
+            for (int status : java.util.List.of(200, 400, 401, 403, 404, 405, 409, 503)) {
+                var exchange = MockServerWebExchange.from(MockServerHttpRequest.get(path));
+                new AiQueryCacheFilter().filter(exchange, current -> {
+                    current.getResponse().setStatusCode(org.springframework.http.HttpStatusCode.valueOf(status));
+                    current.getResponse().getHeaders().setCacheControl("public");
+                    return current.getResponse().setComplete();
+                }).block(java.time.Duration.ofSeconds(1));
+                assertThat(exchange.getResponse().getHeaders().getCacheControl()).isEqualTo("no-store");
+            }
         }
     }
 
