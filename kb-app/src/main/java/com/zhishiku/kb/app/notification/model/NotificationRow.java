@@ -56,7 +56,8 @@ public record NotificationRow(
         boolean discussable,
         boolean replyReadable,
         GapNotificationFact gap,
-        KnowledgeRows.Notification knowledge
+        KnowledgeRows.Notification knowledge,
+        ImpactNotificationFact impact
 ) {
     public NotificationRow(long id, UUID notificationId, long recipientUserId, String type, Instant createdAt,
                            Instant readAt, Long documentId, Long versionId, UUID reviewId, Integer roundNo,
@@ -65,7 +66,18 @@ public record NotificationRow(
                            String publicationEvidence, UUID commentId, boolean discussable, boolean replyReadable, GapNotificationFact gap) {
         this(id, notificationId, recipientUserId, type, createdAt, readAt, documentId, versionId, reviewId, roundNo,
                 live, cleared, viewable, actionable, roundState, roundSubmittedBy, roundInSpace, uploaderUserId,
-                publicationPolicy, publicationEvidence, commentId, discussable, replyReadable, gap, null);
+                publicationPolicy, publicationEvidence, commentId, discussable, replyReadable, gap, null, null);
+    }
+
+    public NotificationRow(long id, UUID notificationId, long recipientUserId, String type, Instant createdAt,
+                           Instant readAt, Long documentId, Long versionId, UUID reviewId, Integer roundNo,
+                           boolean live, boolean cleared, boolean viewable, boolean actionable, String roundState,
+                           Long roundSubmittedBy, boolean roundInSpace, Long uploaderUserId, String publicationPolicy,
+                           String publicationEvidence, UUID commentId, boolean discussable, boolean replyReadable,
+                           GapNotificationFact gap, KnowledgeRows.Notification knowledge) {
+        this(id, notificationId, recipientUserId, type, createdAt, readAt, documentId, versionId, reviewId, roundNo,
+                live, cleared, viewable, actionable, roundState, roundSubmittedBy, roundInSpace, uploaderUserId,
+                publicationPolicy, publicationEvidence, commentId, discussable, replyReadable, gap, knowledge, null);
     }
     /** 旧来源构造调用保持不变，资料与问题来源从不混合。 */
     public NotificationRow(long id, UUID notificationId, long recipientUserId, String type, Instant createdAt,
@@ -75,12 +87,12 @@ public record NotificationRow(
                            String publicationEvidence, UUID commentId, boolean discussable, boolean replyReadable) {
         this(id, notificationId, recipientUserId, type, createdAt, readAt, documentId, versionId, reviewId, roundNo,
                 live, cleared, viewable, actionable, roundState, roundSubmittedBy, roundInSpace, uploaderUserId,
-                publicationPolicy, publicationEvidence, commentId, discussable, replyReadable, null);
+                publicationPolicy, publicationEvidence, commentId, discussable, replyReadable, null, null, null);
     }
 
     public static NotificationRow knowledgeGap(long id, UUID notificationId, long recipient, String type,
                                                Instant createdAt, Instant readAt, GapNotificationFact gap) {
         return new NotificationRow(id, notificationId, recipient, type, createdAt, readAt, null, null, null, null,
-                false, false, false, false, null, null, false, null, null, null, null, false, false, gap);
+                false, false, false, false, null, null, false, null, null, null, null, false, false, gap, null, null);
     }
 }

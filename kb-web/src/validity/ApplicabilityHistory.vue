@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { watch } from 'vue';
 import { ElButton } from 'element-plus';
 import { useSession } from '../SessionProvider';
 import { useCursorList } from '../admin/hooks';
@@ -7,8 +8,10 @@ import { validityApi, type Change } from './api';
 import { declarationLabel } from './labels';
 
 const props = defineProps<{ documentId: string; versionId: string }>();
+const emit = defineEmits<{ denied: [] }>();
 const auth = useSession();
 const list = useCursorList<Change>((cursor, signal) => validityApi.history(auth.session, props, cursor, signal), () => `applicability-history:${props.documentId}/${props.versionId}`);
+watch(() => list.status, status => { if (status && [401, 403, 404].includes(status)) emit('denied'); });
 </script>
 <template>
   <section aria-label="适用期修改历史"><h3>适用期修改历史</h3><Feedback :loading="list.loading" :error="list.error" :retry="list.reload" />

@@ -4,7 +4,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.zhishiku.kb.app.notification.model.ClaimedEvent;
 import com.zhishiku.kb.app.notification.model.GapNotificationFact;
+import com.zhishiku.kb.app.notification.model.ImpactNotificationFact;
 import com.zhishiku.kb.app.notification.model.NotificationRow;
+import com.zhishiku.kb.app.notification.model.NotificationSourceFact;
 import com.zhishiku.kb.app.notification.model.NotificationTarget;
 import com.zhishiku.kb.app.notification.model.NotificationType;
 import com.zhishiku.kb.app.notification.model.NotificationViews;
@@ -29,7 +31,7 @@ class NotificationModelTest {
     void notificationModelsHaveNoContentOrCredentialComponents() {
         for (Class<?> type : List.of(NotificationViews.Item.class, NotificationViews.Page.class,
                 NotificationViews.UnreadCount.class, NotificationViews.ReadReceipt.class, NotificationTarget.class,
-                NotificationRow.class, ClaimedEvent.class, GapNotificationFact.class)) {
+                NotificationRow.class, ClaimedEvent.class, GapNotificationFact.class, ImpactNotificationFact.class)) {
             for (RecordComponent component : type.getRecordComponents()) {
                 String name = component.getName().toLowerCase();
                 // claimToken 是租约代次而非凭据，且只在派生内部使用，不进入 API。
@@ -79,6 +81,32 @@ class NotificationModelTest {
     }
 
     @Test
+    void impactIdentityIsExclusiveAndSurvivesRepeatedReadReceipts() {
+        UUID id = UUID.randomUUID();
+        var unread = new NotificationSourceFact(null, null, null, id, null);
+        var read = unread.markRead(Instant.EPOCH);
+        assertThat(read.impactDeliveryId()).isEqualTo(id);
+        assertThat(read.markRead(Instant.EPOCH.plusSeconds(1))).isSameAs(read);
+        assertThatThrownBy(() -> new NotificationSourceFact(id, null, null, id, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new NotificationSourceFact(null, id, null, id, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new NotificationSourceFact(null, null, id, id, null))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void impactTargetsRejectForeignIdentifiersBeforeSerialization() {
+        UUID id = UUID.randomUUID();
+        assertThatThrownBy(() -> new NotificationTarget(NotificationTarget.ANSWER_CARD_IMPACT,
+                1L, 2L, null, null, null, null, null, 3L, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new NotificationTarget(NotificationTarget.ANSWER_CARD_MANAGEMENT,
+                null, null, id, null, null, null, null, null, 4L)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new NotificationTarget(NotificationTarget.ANSWER_CARD_IMPACT_LIST,
+                null, null, null, null, 5L, null, null, null, null)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void sourceKindsMapToFixedTypesAndNonRemindersAreIgnored() {
         assertThat(NotificationType.fromSource("REVIEW_SUBMITTED")).contains(NotificationType.REVIEW_SUBMITTED);
         assertThat(NotificationType.fromSource("REVIEW_APPROVED")).contains(NotificationType.REVIEW_APPROVED);
@@ -94,7 +122,8 @@ class NotificationModelTest {
         }
         assertThat(InMemoryNotificationStore.NOTIFICATION_TYPES)
                 .containsExactlyInAnyOrderElementsOf(Arrays.stream(NotificationType.values())
-                        .filter(type -> !type.knowledgeGap() && !type.knowledgeSubscription()).map(Enum::name).toList());
+                        .filter(type -> !type.knowledgeGap() && !type.knowledgeSubscription() && !type.answerCardImpact())
+                        .map(Enum::name).toList());
     }
 
     @Test

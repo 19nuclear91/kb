@@ -98,6 +98,23 @@ kb:
     backoff-max-seconds: ${KB_KNOWLEDGE_SUBSCRIPTIONS_BACKOFF_MAX_SECONDS:900}
     catchup-weeks: ${KB_KNOWLEDGE_SUBSCRIPTIONS_CATCHUP_WEEKS:20}
     metrics-delay-ms: ${KB_KNOWLEDGE_SUBSCRIPTIONS_METRICS_DELAY_MS:30000}
+  answer-card:
+    impact:
+      enabled: ${KB_ANSWER_CARD_IMPACT_ENABLED:true}
+      analysis-enabled: ${KB_ANSWER_CARD_IMPACT_ANALYSIS_ENABLED:true}
+      initialization-enabled: ${KB_ANSWER_CARD_IMPACT_INITIALIZATION_ENABLED:true}
+      qualification-enabled: ${KB_ANSWER_CARD_IMPACT_QUALIFICATION_ENABLED:true}
+      notifications-enabled: ${KB_ANSWER_CARD_IMPACT_NOTIFICATIONS_ENABLED:true}
+      scan-delay-ms: ${KB_ANSWER_CARD_IMPACT_SCAN_DELAY_MS:5000}
+      metrics-delay-ms: ${KB_ANSWER_CARD_IMPACT_METRICS_DELAY_MS:30000}
+      claim-limit: ${KB_ANSWER_CARD_IMPACT_CLAIM_LIMIT:10}
+      candidate-batch-size: ${KB_ANSWER_CARD_IMPACT_CANDIDATE_BATCH_SIZE:50}
+      max-batches-per-work: ${KB_ANSWER_CARD_IMPACT_MAX_BATCHES_PER_WORK:5}
+      qualification-limit: ${KB_ANSWER_CARD_IMPACT_QUALIFICATION_LIMIT:50}
+      qualification-interval-seconds: ${KB_ANSWER_CARD_IMPACT_QUALIFICATION_INTERVAL_SECONDS:300}
+      lease-seconds: ${KB_ANSWER_CARD_IMPACT_LEASE_SECONDS:60}
+      backoff-initial-seconds: ${KB_ANSWER_CARD_IMPACT_BACKOFF_INITIAL_SECONDS:30}
+      backoff-max-seconds: ${KB_ANSWER_CARD_IMPACT_BACKOFF_MAX_SECONDS:900}
   metadata-suggestions:
     enabled: ${KB_METADATA_SUGGESTIONS_ENABLED:false}
     ai-base-url: ${KB_AI_BASE_URL:}

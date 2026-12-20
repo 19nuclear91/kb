@@ -70,6 +70,12 @@
     <select id="shareDocument" resultType="long" useCache="false" flushCache="true" timeout="3">
         SELECT id FROM kb_document WHERE id = #{documentId} FOR SHARE
     </select>
+    <!-- 文档共享锁已固定指针；即使本次移除了旧依据，也要保护结案对照版本的日期声明。 -->
+    <select id="currentVersionIds" resultType="long" useCache="false" flushCache="true" timeout="3">
+        SELECT current_version_id FROM kb_document WHERE current_version_id IS NOT NULL AND id IN
+        <foreach collection="list" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY current_version_id
+    </select>
     <select id="shareVersion" resultType="long" useCache="false" flushCache="true" timeout="3">
         SELECT id FROM kb_document_version WHERE id = #{versionId} FOR SHARE
     </select>
@@ -125,5 +131,106 @@
     <insert id="insertConfirmation" timeout="3">
         INSERT INTO kb_answer_card_confirmation (card_id, revision_id, confirmed_by, confirmed_on, before_version, after_version)
         VALUES (#{cardId}, #{revisionId}, #{confirmedBy}, #{confirmedOn}, #{beforeVersion}, #{afterVersion})
+    </insert>
+    <select id="impactCut" resultType="long" useCache="false" timeout="3">
+        SELECT position FROM kb_knowledge_order WHERE singleton AND protocol_version = 1
+    </select>
+    <select id="impactActions" resultType="com.zhishiku.kb.app.domain.answercard.AnswerCardImpactAction"
+            useCache="false" timeout="3">
+        SELECT card_id, card_version, base_revision_id, branch_id, revision_id, review_id, kind, responsible_id,
+            source_cut, occurred_at
+        FROM kb_answer_card_impact_action WHERE card_id = #{cardId} ORDER BY card_version
+    </select>
+    <select id="impactActionId" resultType="long" useCache="false" timeout="3">
+        SELECT id FROM kb_answer_card_impact_action WHERE card_id=#{cardId} AND card_version=#{cardVersion}
+    </select>
+    <insert id="recordImpactActionHistory" timeout="3">
+        INSERT INTO kb_answer_card_impact_history(task_id,kind,action_id,revision_id,review_id,occurred_at)
+        SELECT task.id,action.kind,action.id,action.revision_id,action.review_id,action.occurred_at
+        FROM kb_answer_card_impact_action action
+        JOIN kb_answer_card_impact_task task ON task.card_id=action.card_id
+            AND task.base_revision_id=action.base_revision_id AND task.completed_at IS NULL
+        WHERE action.id=#{actionId}
+        ON CONFLICT DO NOTHING
+    </insert>
+    <select id="advanceImpactTenure" resultType="int" affectData="true" flushCache="true" useCache="false" timeout="5">
+        WITH current_task AS (
+            SELECT id,card_id,base_revision_id,blocker,block_epoch
+            FROM kb_answer_card_impact_task
+            WHERE card_id=#{cardId} AND base_revision_id=#{baseRevisionId} AND completed_at IS NULL
+            FOR UPDATE
+        ), moved AS (
+            UPDATE kb_answer_card_impact_task task
+            SET tenure=#{tenure},signal=GREATEST(task.signal,(SELECT source_cut FROM kb_answer_card_impact_action
+                    WHERE card_id=task.card_id AND card_version=#{tenure})),
+                blocker=CASE WHEN current_task.blocker='NEEDS_REASSIGN' THEN NULL ELSE task.blocker END,
+                block_epoch=task.block_epoch+CASE WHEN current_task.blocker='NEEDS_REASSIGN' THEN 1 ELSE 0 END,
+                reassign_cursor=CASE WHEN current_task.blocker='NEEDS_REASSIGN' THEN 0 ELSE task.reassign_cursor END,
+                reassign_complete=CASE WHEN current_task.blocker='NEEDS_REASSIGN' THEN TRUE ELSE task.reassign_complete END
+            FROM current_task
+            WHERE task.id=current_task.id
+                AND (task.tenure&lt;&gt;#{tenure} OR current_task.blocker='NEEDS_REASSIGN')
+            RETURNING task.id,task.card_id,task.base_revision_id,task.tenure,task.signal,task.blocker,
+                task.block_epoch,current_task.blocker AS prior_blocker
+        ), recovered AS (
+            INSERT INTO kb_answer_card_impact_history(task_id,kind,epoch,occurred_at)
+            SELECT id,'RECOVERED',block_epoch,clock_timestamp() FROM moved
+            WHERE prior_blocker='NEEDS_REASSIGN'
+            ON CONFLICT DO NOTHING
+            RETURNING id
+        ), review_delivery AS (
+            INSERT INTO kb_answer_card_impact_delivery(recipient,kind,task_id,epoch,signal)
+            SELECT stewardship.responsible_user_id,'REVIEW',moved.id,moved.tenure,moved.signal
+            FROM moved JOIN kb_answer_card_stewardship stewardship ON stewardship.card_id=moved.card_id
+            WHERE COALESCE(moved.blocker,'') IN ('','NO_SOURCE')
+            ON CONFLICT DO NOTHING
+            RETURNING id
+        )
+        SELECT count(*)::integer FROM moved
+    </select>
+    <select id="completeImpactTask" resultType="int" affectData="true" flushCache="true" useCache="false" timeout="5">
+        WITH current_task AS (
+            SELECT task.id,task.card_id,task.base_revision_id
+            FROM kb_answer_card_impact_task task
+            WHERE task.card_id=#{cardId} AND task.base_revision_id=#{baseRevisionId} AND task.completed_at IS NULL
+            FOR UPDATE
+        ), source_snapshot AS (
+            SELECT task.id AS task_id,task.base_revision_id,original.document_id,
+                COALESCE(revised.version_id,document.current_version_id,original.version_id) AS target_version_id,
+                COALESCE(revised.applicability_version,current_dates.applicability_version,0) AS applicability
+            FROM current_task task
+            JOIN kb_answer_card_revision resolved ON resolved.id=#{revisionId} AND resolved.card_id=task.card_id
+            JOIN kb_answer_card_source original ON original.revision_id=task.base_revision_id
+            JOIN kb_document document ON document.id=original.document_id
+            LEFT JOIN kb_document_version_applicability current_dates
+                ON current_dates.version_id=COALESCE(document.current_version_id,original.version_id)
+                    AND current_dates.doc_id=document.id
+            LEFT JOIN kb_answer_card_source revised ON revised.revision_id=#{revisionId}
+                AND revised.document_id=original.document_id
+        ), closure AS (
+            INSERT INTO kb_answer_card_impact_change(task_id,base_revision_id,document_id,target_version_id,
+                applicability,kind,event_position,occurred_at)
+            SELECT source.task_id,source.base_revision_id,source.document_id,source.target_version_id,
+                source.applicability,'CLOSURE',NULL,#{completedAt}
+            FROM source_snapshot source
+            ON CONFLICT DO NOTHING
+            RETURNING task_id
+        ), completed AS (
+            UPDATE kb_answer_card_impact_task task
+            SET completed_at=#{completedAt},completed_by=#{responsibleId},completed_revision_id=#{revisionId},
+                review_id=#{reviewId},upper_cut=#{upperCut},blocker=NULL
+            FROM current_task
+            WHERE task.id=current_task.id
+                AND (SELECT count(*) FROM closure)=(SELECT count(*) FROM source_snapshot)
+            RETURNING task.id
+        )
+        SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM current_task) THEN 0
+            WHEN EXISTS (SELECT 1 FROM completed) THEN 1 ELSE -1 END
+    </select>
+    <insert id="insertImpactAction" timeout="3">
+        INSERT INTO kb_answer_card_impact_action
+            (card_id, card_version, base_revision_id, branch_id, revision_id, review_id, kind, responsible_id, source_cut, occurred_at)
+        VALUES
+            (#{cardId}, #{cardVersion}, #{baseRevisionId}, #{branchId}, #{revisionId}, #{reviewId}, #{kind}, #{responsibleId}, #{sourceCut}, #{occurredAt})
     </insert>
 </mapper>

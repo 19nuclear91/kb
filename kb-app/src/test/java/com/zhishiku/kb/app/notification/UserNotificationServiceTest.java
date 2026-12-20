@@ -4,6 +4,7 @@ import com.zhishiku.kb.app.auth.service.AdminQueryAccess;
 import com.zhishiku.kb.app.auth.service.PermissionService;
 import com.zhishiku.kb.app.notification.mapper.UserNotificationMapper;
 import com.zhishiku.kb.app.notification.model.NotificationRow;
+import com.zhishiku.kb.app.notification.model.ImpactNotificationFact;
 import com.zhishiku.kb.app.notification.model.NotificationTarget;
 import com.zhishiku.kb.app.notification.model.NotificationType;
 import com.zhishiku.kb.app.notification.model.NotificationViews;
@@ -11,11 +12,13 @@ import com.zhishiku.kb.app.notification.service.NotificationMetrics;
 import com.zhishiku.kb.app.notification.service.NotificationTargetRegistry;
 import com.zhishiku.kb.app.notification.service.ReviewNotificationTargets;
 import com.zhishiku.kb.app.notification.service.UserNotificationService;
+import com.zhishiku.kb.app.service.impl.answercard.AnswerCardImpactNotificationTargets;
 import com.zhishiku.kb.app.query.QueryCursor;
 import com.zhishiku.kb.app.query.QueryException;
 import com.zhishiku.kb.app.query.QueryParameters;
 import com.zhishiku.kb.common.api.ApiException;
 import com.zhishiku.kb.common.security.IdentityException;
+import com.zhishiku.kb.common.security.NotificationContract;
 import com.zhishiku.kb.common.security.PermissionScope;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,8 +40,10 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyShort;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /** 来源依赖全部 Mock：列表、计数与已读服务分支，不连接数据库。 */
@@ -214,5 +219,44 @@ class UserNotificationServiceTest {
     @Test
     void unusedTargetRegistryTypeIsNotReadable() {
         assertThat(new ReviewNotificationTargets().types()).doesNotContain(NotificationType.COMMENT_REPLIED);
+    }
+
+    @Test
+    void impactContractRechecksVisibleMembershipAndDoesNotExposeItsTypesToLegacyClients() {
+        var impactService = service(new NotificationTargetRegistry(List.of(new AnswerCardImpactNotificationTargets())));
+        assertThat(impactService.list(Map.of()).items()).isEmpty();
+        assertThat(impactService.unreadCount(Map.of()).count()).isEqualTo("0");
+        verifyNoInteractions(mapper);
+
+        var visible = impactRow(true, 7L);
+        var mismatch = impactRow(false, 7L);
+        var foreign = impactRow(true, 8L);
+        when(mapper.list(7, List.of("ANSWER_CARD_IMPACT_REVIEW", "ANSWER_CARD_IMPACT_REASSIGN",
+                "ANSWER_CARD_IMPACT_SUMMARY"), List.of(3L), List.of("1:7", "2:4"), (short) 2, null, 21))
+                .thenReturn(List.of(visible), List.of(mismatch), List.of(foreign));
+        when(mapper.countUnread(7, List.of("ANSWER_CARD_IMPACT_REVIEW", "ANSWER_CARD_IMPACT_REASSIGN",
+                "ANSWER_CARD_IMPACT_SUMMARY"), List.of(3L), List.of("1:7", "2:4"), (short) 2)).thenReturn(1L);
+
+        var page = impactService.list(Map.of(), NotificationContract.DOCUMENT_CHANGE_IMPACT_V1);
+
+        assertThat(page.items()).hasSize(1);
+        assertThat(page.items().getFirst().target()).isEqualTo(NotificationTarget.answerCardImpact(9007199254740993L));
+        assertThat(impactService.unreadCount(Map.of(), NotificationContract.DOCUMENT_CHANGE_IMPACT_V1).count()).isEqualTo("1");
+        assertUnavailable(() -> impactService.list(Map.of(), NotificationContract.DOCUMENT_CHANGE_IMPACT_V1));
+        assertUnavailable(() -> impactService.list(Map.of(), NotificationContract.DOCUMENT_CHANGE_IMPACT_V1));
+        verify(mapper).countUnread(7, List.of("ANSWER_CARD_IMPACT_REVIEW", "ANSWER_CARD_IMPACT_REASSIGN",
+                "ANSWER_CARD_IMPACT_SUMMARY"), List.of(3L), List.of("1:7", "2:4"), (short) 2);
+        verify(mapper, times(3)).list(7, List.of("ANSWER_CARD_IMPACT_REVIEW", "ANSWER_CARD_IMPACT_REASSIGN",
+                "ANSWER_CARD_IMPACT_SUMMARY"), List.of(3L), List.of("1:7", "2:4"), (short) 2, null, 21);
+        verifyNoMoreInteractions(mapper);
+    }
+
+    private NotificationRow impactRow(boolean visible, long recipient) {
+        UUID delivery = UUID.nameUUIDFromBytes(("delivery" + visible).getBytes());
+        UUID notification = UUID.nameUUIDFromBytes(("notification" + visible).getBytes());
+        return new NotificationRow(44, notification, recipient, "ANSWER_CARD_IMPACT_REVIEW", NOW, null,
+                null, null, null, null, false, false, false, false, null, null, false, null, null, null,
+                null, false, false, null, null, new ImpactNotificationFact(delivery, "REVIEW", 9007199254740993L,
+                3L, recipient, 4L, 8L, true, visible));
     }
 }

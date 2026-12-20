@@ -28,7 +28,7 @@ npm run build
 
 个人更新保持各次固定发布，周报按文档展开发布明细；说明从固定版本取当前值，并提供补写、更正、缺说明及原基准不可用提示。页面隐藏、离页、退出或换号清理私有状态并拒绝迟到响应；不持久化候选、请求或正文，不接入遥测或AI。请求响应头与响应体共用15秒期限，写入超时保留原意图供核对。当前状态重读不能代替原回执，离页不自动重放命令。
 
-通知列表与导航统一声明KNOWLEDGE_SUBSCRIPTIONS_V1，新增最小更新/周报目标，打开仍需重新鉴权，已读单独操作。包体场景 `knowledgeSubscriptions` 检查入口、登录和文档列表只含地址白名单，无订阅业务实现。使用 `npx vitest run src/subscriptions src/notifications` 运行独立模拟DOM/协议检查；构建和包体命令见下文。详情见[用户说明](../docs/knowledge-subscriptions.md)、[API](../docs/knowledge-subscriptions-api.md)及[发布](../docs/knowledge-subscriptions-rollout.md)。
+通知列表与导航统一声明 `DOCUMENT_CHANGE_IMPACT_V1`，保留订阅更新和周报目标，增加答案卡复核、改派管理和本人历史清单三类目标。打开时重新鉴权，已读单独操作。旧订阅客户端可继续声明 `KNOWLEDGE_SUBSCRIPTIONS_V1`。包体场景 `knowledgeSubscriptions` 检查入口、登录和文档列表只含地址白名单，无订阅业务实现。使用 `npx vitest run src/subscriptions src/notifications` 运行独立模拟DOM/协议检查；构建和包体命令见下文。详情见[用户说明](../docs/knowledge-subscriptions.md)、[API](../docs/knowledge-subscriptions-api.md)及[发布](../docs/knowledge-subscriptions-rollout.md)。
 
 ## 标准答案卡
 
@@ -37,6 +37,8 @@ npm run build
 知识搜索页的标准答案区域独立提交问题和所属空间，不继承文档分类、标签、文件类型、日期或术语建议。“用原问题查标准答案”只预填，用户需明确提交；两个区域的结果和故障分别处理。客户端要求 `X-Answer-Card-Version: 1`，对缺失协议、旧数组、损坏身份或日期显示不可用，合法空结果另行提示。
 
 维护页分别展示发布记录和活动草稿；来源版本或日期变化需要明确重选、保存新稿再审核。审核绑定原修订和轮次，贡献者和送审者不得自审。责任人管理使用最小身份候选，改派不重置复审基准；本人准确性确认不能解除来源变化暂停，也不能延长有效期。
+
+本人变更复核清单与固定待办分别位于 `/answer-cards/impacts` 和 `/answer-cards/impacts/:taskId`。文档详情按固定发布版本懒加载影响入口，查询结果只包含当前授权可见项；历史初始化提示、各来源次数和处理历史不改变原卡片工作区或独立审核规则。F-12 已完成离线回归，真实 PostgreSQL、浏览器和联调待验证，详见[影响复核记录](../openspec/changes/archive/2026-12-20-document-change-impact-assistant/verification.md)。
 
 `src/answerCards/commands.ts` 仅在当前会话内存保留未确认原意图。关闭弹窗或重开工作区继续核对；NOT_FOUND、资格正在重核或重读失败均不证明原请求未提交。确认失权、退出和换号清理私有状态；主动放弃后先重读服务器事实。所有读取及反馈绑定身份、目标和请求世代，迟到响应不能串用户。
 
@@ -212,7 +214,7 @@ AI 用量与调用审计入口为 `/admin/ai/usage` 和 `/admin/ai/audits`，分
 
 ## 站内通知
 
-主导航“站内通知”位于 `/notifications`，展示发给本人的审核、评论回复、知识问题、订阅发布和周报提醒。新列表和导航未读数一致发送 `X-Kb-Notification-Contract: KNOWLEDGE_SUBSCRIPTIONS_V1`，故障不去头降级；缺省旧客户端只见旧四类及旧计数，旧问题客户端继续使用KNOWLEDGE_GAPS_V1，三档游标不混用。导航默认 60 秒刷新（`VITE_NOTIFICATION_POLL_MS`，最低 30 秒），后台/离线停止并清理旧数，失败显示待确认而非假零。
+主导航“站内通知”位于 `/notifications`，展示发给本人的审核、评论回复、知识问题、订阅发布、周报和答案卡影响提醒。F-12 客户端列表和未读数一致发送 `X-Kb-Notification-Contract: DOCUMENT_CHANGE_IMPACT_V1`，故障不去头降级；旧问题及订阅客户端可继续声明原契约，四档游标不混用。导航默认 60 秒刷新（`VITE_NOTIFICATION_POLL_MS`，最低 30 秒），后台/离线停止并清理旧数，失败显示待确认而非假零。
 
 “打开目标”按原文档版本/轮次/评论或相同问题 gapId 重新鉴权。问题改派、失权或状态已变化时以详情重读为准，不恢复旧正文或确认旧方案；点击不自动标记已读或执行处理。已读是本人通知首次已读事实，不等于审批已处理或提问者确认解决。页面只显示本地固定提示，问题目标不含描述、资料身份或外链。详见 [站内通知](../docs/in-app-notifications.md)。
 

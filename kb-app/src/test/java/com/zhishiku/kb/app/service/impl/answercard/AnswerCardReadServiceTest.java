@@ -7,6 +7,7 @@ import com.zhishiku.kb.app.auth.service.PermissionService;
 import com.zhishiku.kb.app.domain.answercard.AnswerCard;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardRevision;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardSource;
+import com.zhishiku.kb.app.domain.answercard.AnswerCardStewardship;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardReview;
 import com.zhishiku.kb.app.enums.answercard.AnswerCardReviewState;
 import com.zhishiku.kb.app.domain.dto.answercard.AnswerCardPageInput;
@@ -62,6 +63,21 @@ class AnswerCardReadServiceTest {
         when(sources.facts(anyList(), anyList(), anyList(), anyShort())).thenReturn(List.of(fact()));
         when(mapper.revision(3)).thenReturn(new AnswerCardRevision(3, 1, 2, 1, "审定问题", "[]", "😀".repeat(401), "范围",
                 null, "UNDECLARED", null, "[]", "审定问题", 7, now));
+    }
+
+    @Test
+    void attentionKeepsCycleOnlyOverdueCardsWithoutAnySourceEvent() {
+        when(identities.findVisibleSpaceIds(anyList(), eq("edit"))).thenReturn(List.of(9L));
+        when(queries.workspace(any())).thenAnswer(call -> {
+            var query = call.getArgument(0, com.zhishiku.kb.app.domain.dto.answercard.AnswerCardQuery.class);
+            assertThat(query.view()).isEqualTo("attention");
+            return List.of(1L);
+        });
+        when(queries.eligible(1, 3, 7, false)).thenReturn(true);
+        when(mapper.stewardship(1)).thenReturn(new AnswerCardStewardship(1, 7, 3,
+                now.toLocalDate().minusYears(1), null, null, 1));
+        var page = service.workspaces(7, new AnswerCardPageInput(9L, "attention", null, null, 20, null));
+        assertThat(page.items().getFirst().stewardship().state()).isEqualTo("OVERDUE");
     }
 
     @Test

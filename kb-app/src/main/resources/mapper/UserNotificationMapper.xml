@@ -32,7 +32,7 @@
             NULL::bigint AS gap_assignment_epoch, NULL::bigint AS gap_event_assignment_epoch,
             NULL::uuid AS gap_queue_event_id, NULL::uuid AS gap_pending_solution_id, NULL::uuid AS gap_event_solution_id,
             NULL::bigint AS gap_event_result_version, NULL::boolean AS gap_visible, NULL::boolean AS gap_work_current,
-            <include refid="emptyKnowledge"/>
+            <include refid="emptyKnowledge"/>, <include refid="emptyImpact"/>
         FROM kb_user_notification n
         JOIN kb_collaboration_event e ON e.event_id = n.event_id
         JOIN kb_document d ON d.id = e.doc_id
@@ -65,7 +65,7 @@
             e.solution_id AS gap_event_solution_id, e.result_version AS gap_event_result_version,
             (<include refid="com.zhishiku.kb.app.knowledgegap.mapper.KnowledgeGapMapper.visible"/>) AS gap_visible,
             COALESCE(<include refid="com.zhishiku.kb.app.knowledgegap.mapper.KnowledgeGapMapper.notificationWorkCurrent"/>, FALSE) AS gap_work_current,
-            <include refid="emptyKnowledge"/>
+            <include refid="emptyKnowledge"/>, <include refid="emptyImpact"/>
         FROM kb_user_notification n JOIN kb_knowledge_gap_event e ON e.event_id = n.gap_event_id
         JOIN kb_knowledge_gap g ON g.id = e.gap_id
         WHERE n.recipient_user_id = #{userId} AND n.type = e.kind AND
@@ -80,6 +80,12 @@
         NULL::uuid AS knowledge_delivery_id, NULL::bigint AS knowledge_user_id, NULL::text AS knowledge_kind,
         NULL::text AS knowledge_status, NULL::uuid AS knowledge_update_id, NULL::date AS knowledge_week_start,
         NULL::boolean AS knowledge_visible
+    </sql>
+    <sql id="emptyImpact">
+        NULL::uuid AS impact_delivery_id, NULL::text AS impact_kind, NULL::bigint AS impact_task_id,
+        NULL::bigint AS impact_space_id, NULL::bigint AS impact_recipient_user_id,
+        NULL::bigint AS impact_epoch, NULL::bigint AS impact_signal,
+        NULL::boolean AS impact_notified, NULL::boolean AS impact_visible
     </sql>
     <sql id="knowledgeFacts">
         <bind name="actor" value="userId"/>
@@ -96,7 +102,8 @@
             NULL::bigint AS gap_event_result_version, NULL::boolean AS gap_visible, NULL::boolean AS gap_work_current,
             kd.id AS knowledge_delivery_id, kd.user_id AS knowledge_user_id, kd.kind AS knowledge_kind,
             kd.status AS knowledge_status, kd.update_id AS knowledge_update_id, kd.week_start AS knowledge_week_start,
-            (<include refid="com.zhishiku.kb.app.mapper.subscription.KnowledgeQueryMapper.notificationVisible"/>) AS knowledge_visible
+            (<include refid="com.zhishiku.kb.app.mapper.subscription.KnowledgeQueryMapper.notificationVisible"/>) AS knowledge_visible,
+            <include refid="emptyImpact"/>
         FROM kb_user_notification n JOIN kb_knowledge_delivery kd ON kd.id = n.knowledge_delivery_id
             AND kd.user_id = n.recipient_user_id
         WHERE n.recipient_user_id = #{userId} AND n.type = CASE kd.kind
@@ -108,8 +115,104 @@
             <otherwise>FALSE</otherwise>
         </choose>
     </sql>
+    <sql id="impactFacts">
+        <bind name="actor" value="userId"/>
+        <bind name="aclPermission" value="'view'"/>
+        SELECT n.id, n.notification_id, n.recipient_user_id, n.type, n.created_at, n.read_at,
+            NULL::bigint AS document_id, NULL::bigint AS version_id, NULL::uuid AS review_id, NULL::integer AS round_no,
+            FALSE AS live, FALSE AS cleared, FALSE AS viewable, FALSE AS actionable,
+            NULL::text AS round_state, NULL::bigint AS round_submitted_by, FALSE AS round_in_space,
+            NULL::bigint AS uploader_user_id, NULL::text AS publication_policy, NULL::text AS publication_evidence,
+            NULL::uuid AS comment_id, FALSE AS discussable, FALSE AS reply_readable,
+            NULL::bigint AS gap_id, NULL::uuid AS gap_event_id, NULL::text AS gap_event_kind, NULL::text AS gap_state,
+            NULL::bigint AS gap_version, NULL::bigint AS gap_reporter_user_id, NULL::bigint AS gap_assignee_user_id,
+            NULL::bigint AS gap_assignment_epoch, NULL::bigint AS gap_event_assignment_epoch,
+            NULL::uuid AS gap_queue_event_id, NULL::uuid AS gap_pending_solution_id, NULL::uuid AS gap_event_solution_id,
+            NULL::bigint AS gap_event_result_version, NULL::boolean AS gap_visible, NULL::boolean AS gap_work_current,
+            <include refid="emptyKnowledge"/>,
+            delivery.id AS impact_delivery_id, delivery.kind AS impact_kind, delivery.task_id AS impact_task_id,
+            c.space_id AS impact_space_id, delivery.recipient AS impact_recipient_user_id,
+            delivery.epoch AS impact_epoch, delivery.signal AS impact_signal, delivery.notified AS impact_notified,
+            (u.enabled AND dept.enabled AND NOT u.must_change_password AND CASE
+                WHEN delivery.kind='REVIEW' THEN task.completed_at IS NULL
+                    AND task.tenure=delivery.epoch AND task.signal=delivery.signal
+                    AND COALESCE(<include refid="com.zhishiku.kb.app.mapper.answercard.AnswerCardImpactQueryMapper.currentBlocker"><property name="taskKey" value="task.id"/></include>,'') IN ('','NO_SOURCE')
+                    AND NOT s.archived
+                    AND stewardship.responsible_user_id=delivery.recipient
+                    AND EXISTS (SELECT 1 FROM sys_user_role ur JOIN sys_role_permission rp ON rp.role_id=ur.role_id
+                        WHERE ur.user_id=u.id AND rp.permission='answer:card:write')
+                    AND EXISTS (SELECT 1 FROM kb_space_acl acl WHERE acl.space_id=c.space_id AND acl.permission='view'
+                        AND acl.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
+                    AND EXISTS (SELECT 1 FROM kb_space_acl acl WHERE acl.space_id=c.space_id AND acl.permission='edit'
+                        AND acl.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
+                     AND NOT EXISTS (SELECT 1 FROM kb_answer_card_source cs JOIN kb_document d ON d.id=cs.document_id
+                        JOIN kb_document_version v ON v.id=cs.version_id AND v.doc_id=d.id JOIN kb_space ss ON ss.id=d.space_id
+                        WHERE cs.revision_id=task.base_revision_id AND (d.status IN ('deleted','archived') OR ss.archived
+                            OR d.security_level &gt; u.clearance_level OR v.publication_evidence NOT IN ('PUBLISHED','OBSERVED_CURRENT')
+                            OR NOT (<include refid="com.zhishiku.kb.app.document.mapper.DocumentMapper.documentAccessPredicate"/>)))
+                    AND NOT EXISTS (SELECT 1 FROM kb_answer_card_source cs JOIN kb_document d ON d.id=cs.document_id
+                        LEFT JOIN kb_document_version v ON v.id=COALESCE(d.current_version_id,cs.version_id) AND v.doc_id=d.id
+                        JOIN kb_space ss ON ss.id=d.space_id
+                        WHERE cs.revision_id=task.base_revision_id AND (d.status IN ('deleted','archived') OR ss.archived
+                            OR v.id IS NULL OR d.security_level &gt; u.clearance_level
+                            OR v.publication_evidence NOT IN ('PUBLISHED','OBSERVED_CURRENT')
+                            OR NOT (<include refid="com.zhishiku.kb.app.document.mapper.DocumentMapper.documentAccessPredicate"/>)))
+                WHEN delivery.kind='REASSIGN' THEN task.completed_at IS NULL AND task.blocker='NEEDS_REASSIGN'
+                    AND <include refid="com.zhishiku.kb.app.mapper.answercard.AnswerCardImpactQueryMapper.currentBlocker"><property name="taskKey" value="task.id"/></include>='NEEDS_REASSIGN'
+                    AND task.block_epoch=delivery.epoch AND s.archived=FALSE
+                    AND (EXISTS (SELECT 1 FROM sys_user_role ur JOIN sys_role_permission rp ON rp.role_id=ur.role_id
+                            WHERE ur.user_id=u.id AND rp.permission='space:manage-all')
+                        OR EXISTS (SELECT 1 FROM kb_space_acl acl WHERE acl.space_id=c.space_id AND acl.permission='manage'
+                            AND acl.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>)))
+                WHEN delivery.kind='SUMMARY' THEN EXISTS (SELECT 1 FROM kb_answer_card_impact_delivery_member member
+                    JOIN kb_answer_card_impact_task mt ON mt.id=member.task_id
+                    JOIN kb_answer_card mc ON mc.id=mt.card_id
+                    JOIN kb_answer_card_stewardship mst ON mst.card_id=mt.card_id
+                    JOIN kb_space ms ON ms.id=mc.space_id
+                    WHERE member.delivery_id=delivery.id AND mt.completed_at IS NULL
+                        AND COALESCE(<include refid="com.zhishiku.kb.app.mapper.answercard.AnswerCardImpactQueryMapper.currentBlocker"><property name="taskKey" value="mt.id"/></include>,'') IN ('','NO_SOURCE')
+                        AND mt.tenure=member.tenure AND mst.responsible_user_id=delivery.recipient
+                        AND NOT ms.archived
+                        AND EXISTS (SELECT 1 FROM sys_user_role ur JOIN sys_role_permission rp ON rp.role_id=ur.role_id
+                            WHERE ur.user_id=u.id AND rp.permission='answer:card:write')
+                        AND EXISTS (SELECT 1 FROM kb_space_acl acl WHERE acl.space_id=mc.space_id AND acl.permission='view'
+                            AND acl.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
+                        AND EXISTS (SELECT 1 FROM kb_space_acl acl WHERE acl.space_id=mc.space_id AND acl.permission='edit'
+                            AND acl.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
+                         AND NOT EXISTS (SELECT 1 FROM kb_answer_card_source cs JOIN kb_document d ON d.id=cs.document_id
+                            JOIN kb_document_version v ON v.id=cs.version_id AND v.doc_id=d.id JOIN kb_space ss ON ss.id=d.space_id
+                            WHERE cs.revision_id=mt.base_revision_id AND (d.status IN ('deleted','archived') OR ss.archived
+                                OR d.security_level &gt; u.clearance_level OR v.publication_evidence NOT IN ('PUBLISHED','OBSERVED_CURRENT')
+                                OR NOT (<include refid="com.zhishiku.kb.app.document.mapper.DocumentMapper.documentAccessPredicate"/>)))
+                        AND NOT EXISTS (SELECT 1 FROM kb_answer_card_source cs JOIN kb_document d ON d.id=cs.document_id
+                            LEFT JOIN kb_document_version v ON v.id=COALESCE(d.current_version_id,cs.version_id) AND v.doc_id=d.id
+                            JOIN kb_space ss ON ss.id=d.space_id
+                            WHERE cs.revision_id=mt.base_revision_id AND (d.status IN ('deleted','archived') OR ss.archived
+                                OR v.id IS NULL OR d.security_level &gt; u.clearance_level
+                                OR v.publication_evidence NOT IN ('PUBLISHED','OBSERVED_CURRENT')
+                                OR NOT (<include refid="com.zhishiku.kb.app.document.mapper.DocumentMapper.documentAccessPredicate"/>))))
+                ELSE FALSE END) AS impact_visible
+        FROM kb_user_notification n JOIN kb_answer_card_impact_delivery delivery
+            ON delivery.id=n.impact_delivery_id AND delivery.recipient=n.recipient_user_id
+        LEFT JOIN kb_answer_card_impact_task task ON task.id=delivery.task_id
+        LEFT JOIN kb_answer_card c ON c.id=task.card_id
+        LEFT JOIN kb_space s ON s.id=c.space_id
+        LEFT JOIN kb_answer_card_stewardship stewardship ON stewardship.card_id=task.card_id
+        JOIN sys_user u ON u.id=n.recipient_user_id JOIN sys_dept dept ON dept.id=u.dept_id
+        WHERE n.recipient_user_id=#{userId} AND n.type=CASE delivery.kind
+            WHEN 'REVIEW' THEN 'ANSWER_CARD_IMPACT_REVIEW'
+            WHEN 'REASSIGN' THEN 'ANSWER_CARD_IMPACT_REASSIGN'
+            ELSE 'ANSWER_CARD_IMPACT_SUMMARY' END AND
+        <choose>
+            <when test="types != null and types.size() > 0">
+                n.type IN <foreach collection="types" item="t" open="(" separator="," close=")">#{t}</foreach>
+            </when>
+            <otherwise>FALSE</otherwise>
+        </choose>
+    </sql>
     <sql id="facts">
-        <include refid="documentFacts"/> UNION ALL <include refid="gapFacts"/> UNION ALL <include refid="knowledgeFacts"/>
+        <include refid="documentFacts"/> UNION ALL <include refid="gapFacts"/> UNION ALL
+        <include refid="knowledgeFacts"/> UNION ALL <include refid="impactFacts"/>
     </sql>
 
     <!--
@@ -127,6 +230,7 @@
             OR (f.type = 'COMMENT_REPLIED' AND f.discussable AND f.reply_readable)))
         OR (f.gap_id IS NOT NULL AND f.gap_visible AND f.gap_work_current)
         OR (f.knowledge_delivery_id IS NOT NULL AND f.knowledge_visible)
+        OR (f.impact_delivery_id IS NOT NULL AND f.impact_notified AND f.impact_visible)
     </sql>
 
     <resultMap id="gapFact" type="com.zhishiku.kb.app.notification.model.GapNotificationFact">
@@ -160,6 +264,19 @@
             <arg column="knowledge_visible" javaType="java.lang.Boolean"/>
         </constructor>
     </resultMap>
+    <resultMap id="impactFact" type="com.zhishiku.kb.app.notification.model.ImpactNotificationFact">
+        <constructor>
+            <idArg column="impact_delivery_id" javaType="java.util.UUID" typeHandler="com.zhishiku.kb.app.config.UuidTypeHandler"/>
+            <arg column="impact_kind" javaType="java.lang.String"/>
+            <arg column="impact_task_id" javaType="java.lang.Long"/>
+            <arg column="impact_space_id" javaType="java.lang.Long"/>
+            <arg column="impact_recipient_user_id" javaType="java.lang.Long"/>
+            <arg column="impact_epoch" javaType="java.lang.Long"/>
+            <arg column="impact_signal" javaType="java.lang.Long"/>
+            <arg column="impact_notified" javaType="_boolean"/>
+            <arg column="impact_visible" javaType="_boolean"/>
+        </constructor>
+    </resultMap>
     <resultMap id="row" type="com.zhishiku.kb.app.notification.model.NotificationRow">
         <constructor>
             <idArg column="id" javaType="_long"/>
@@ -187,6 +304,7 @@
             <arg column="reply_readable" javaType="_boolean"/>
             <arg resultMap="gapFact" javaType="com.zhishiku.kb.app.notification.model.GapNotificationFact"/>
             <arg resultMap="knowledgeFact" javaType="com.zhishiku.kb.app.domain.dto.subscription.KnowledgeRows$Notification"/>
+            <arg resultMap="impactFact" javaType="com.zhishiku.kb.app.notification.model.ImpactNotificationFact"/>
         </constructor>
     </resultMap>
 

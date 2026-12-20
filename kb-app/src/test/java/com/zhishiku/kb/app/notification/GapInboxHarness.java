@@ -6,6 +6,7 @@ import com.zhishiku.kb.app.config.UuidTypeHandler;
 import com.zhishiku.kb.app.notification.mapper.UserNotificationMapper;
 import com.zhishiku.kb.app.notification.model.GapNotificationFact;
 import com.zhishiku.kb.app.notification.model.NotificationRow;
+import com.zhishiku.kb.app.service.impl.answercard.AnswerCardImpactNotificationTargets;
 import com.zhishiku.kb.app.notification.service.CommentNotificationTargets;
 import com.zhishiku.kb.app.notification.service.GapNotificationTargets;
 import com.zhishiku.kb.app.notification.service.NotificationMetrics;
@@ -43,7 +44,8 @@ final class GapInboxHarness {
     final PermissionService.PrincipalHandle actor = mock(PermissionService.PrincipalHandle.class);
     final UserNotificationMapper mapper = mock(UserNotificationMapper.class);
     final NotificationTargetRegistry registry = new NotificationTargetRegistry(List.of(new ReviewNotificationTargets(),
-            new CommentNotificationTargets(), new GapNotificationTargets(), new KnowledgeNotificationTargets()));
+            new CommentNotificationTargets(), new GapNotificationTargets(), new KnowledgeNotificationTargets(),
+            new AnswerCardImpactNotificationTargets()));
     final SimpleMeterRegistry meters = new SimpleMeterRegistry();
     final UserNotificationService service = new UserNotificationService(access, permissions, mapper, registry,
             new NotificationMetrics(meters), Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
@@ -76,7 +78,7 @@ final class GapInboxHarness {
 
     private List<NotificationRow> visible(long user, List<String> types) {
         return rows.stream().filter(row -> row.recipientUserId() == user && types.contains(row.type()))
-                .filter(row -> row.gap() != null || documentReadable)
+                .filter(row -> row.gap() != null || row.impact() != null || documentReadable)
                 .filter(row -> registry.resolve(row).isPresent()).sorted(Comparator.comparingLong(NotificationRow::id).reversed()).toList();
     }
 
@@ -84,7 +86,8 @@ final class GapInboxHarness {
         var configuration = MapperRowStub.configuration("/mapper/DocumentMapper.xml");
         configuration.getTypeHandlerRegistry().register(UUID.class, UuidTypeHandler.class);
         for (String resource : List.of("/mapper/DocumentReviewEligibilityMapper.xml", "/mapper/DocumentCommentMapper.xml",
-                "/mapper/KnowledgeGapMapper.xml", "/mapper/subscription/KnowledgeQueryMapper.xml", "/mapper/UserNotificationMapper.xml")) {
+                "/mapper/KnowledgeGapMapper.xml", "/mapper/subscription/KnowledgeQueryMapper.xml", "/mapper/answercard/AnswerCardQueryMapper.xml",
+                "/mapper/answercard/AnswerCardImpactQueryMapper.xml", "/mapper/UserNotificationMapper.xml")) {
             try (var input = GapInboxHarness.class.getResourceAsStream(resource)) {
                 new XMLMapperBuilder(input, configuration, resource, configuration.getSqlFragments()).parse();
             }

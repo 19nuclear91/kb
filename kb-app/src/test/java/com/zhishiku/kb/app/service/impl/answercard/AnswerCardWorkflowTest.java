@@ -8,6 +8,7 @@ import com.zhishiku.kb.app.domain.answercard.AnswerCard;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardBranch;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardCommand;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardConfirmation;
+import com.zhishiku.kb.app.domain.answercard.AnswerCardImpactAction;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardRevision;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardReview;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardSource;
@@ -79,12 +80,14 @@ class AnswerCardWorkflowTest {
     private final Map<Long, AnswerCardStewardship> settings = new HashMap<>();
     private final Map<String, AnswerCardCommand> commands = new HashMap<>();
     private final List<AnswerCardConfirmation> confirmations = new ArrayList<>();
+    private final List<AnswerCardImpactAction> impactActions = new ArrayList<>();
     private final AtomicLong sequence = new AtomicLong(10);
     private final Set<Long> denied = new HashSet<>();
     private final OffsetDateTime now = OffsetDateTime.parse("2026-11-30T10:00:00+08:00");
     private AnswerCardWriteService service;
     private long declaration;
     private long currentSource = 102;
+    private String answerText = "审定答案";
     private LocalDate sourceFrom;
     private LocalDate sourceUntil;
     private Runnable beforeCardLock = () -> {};
@@ -212,6 +215,12 @@ class AnswerCardWorkflowTest {
             confirmations.add(call.getArgument(0));
             return 1;
         });
+        when(mapper.impactCut()).thenReturn(50L);
+        when(mapper.insertImpactAction(any())).thenAnswer(call -> {
+            impactActions.add(call.getArgument(0));
+            return 1;
+        });
+        when(mapper.impactActionId(anyLong(), anyLong())).thenAnswer(call -> (long) impactActions.size());
         when(queries.hasReviewer(anyLong(), anyLong(), anyLong(), anyLong())).thenReturn(true);
         when(queries.eligible(anyLong(), anyLong(), anyLong(), anyBoolean())).thenReturn(true);
         when(receipts.find(anyString(), anyString())).thenAnswer(call -> commands.get(call.getArgument(0) + ":" + call.getArgument(1)));
@@ -308,6 +317,108 @@ class AnswerCardWorkflowTest {
     }
 
     @Test
+    void successfulActionsCaptureTheSourceCutAndMatchingReplayDoesNotAppend() {
+        var intent = new AnswerCardIntent(AnswerCardOperation.ANSWER_CARD_CREATE, 9, null, null, null, null,
+                null, null, null, null, null, null, content());
+        var first = service.execute(1, "action-replay", intent);
+        assertThat(impactActions).hasSize(1);
+        assertThat(impactActions.getFirst().kind()).isEqualTo("DRAFT");
+        assertThat(impactActions.getFirst().cardId()).isEqualTo(id(first.cardId()));
+        assertThat(impactActions.getFirst().baseRevisionId()).isNull();
+        assertThat(impactActions.getFirst().sourceCut()).isEqualTo(50L);
+
+        var replay = service.execute(1, "action-replay", intent);
+
+        assertThat(replay.replayed()).isTrue();
+        assertThat(impactActions).hasSize(1);
+    }
+
+    @Test
+    void subsequentIndependentApprovalAttemptsToCloseTheExactAffectedRevision() {
+        when(mapper.impactCut()).thenReturn(21L);
+        long card = id(create().cardId());
+        assign(card, 1, 3, 3);
+        var firstRound = run(1, card, AnswerCardOperation.ANSWER_CARD_SUBMIT, null);
+        var firstPublished = run(2, card, AnswerCardOperation.ANSWER_CARD_APPROVE, id(firstRound.reviewId()));
+        var firstApproval = impactActions.getLast();
+        assertThat(firstApproval.baseRevisionId()).isNull();
+        assertThat(firstApproval.revisionId()).isEqualTo(id(firstPublished.revisionId()));
+        assertThat(firstApproval.reviewId()).isEqualTo(id(firstRound.reviewId()));
+        assertThat(firstApproval.responsibleId()).isEqualTo(3L);
+        assertThat(firstApproval.sourceCut()).isEqualTo(21L);
+        when(mapper.impactCut()).thenReturn(50L);
+
+        run(1, card, AnswerCardOperation.ANSWER_CARD_SAVE, null);
+        var affectedRound = run(1, card, AnswerCardOperation.ANSWER_CARD_SUBMIT, null);
+        when(mapper.currentVersionIds(anyList())).thenReturn(List.of(9007199254740997L));
+        var resolved = run(2, card, AnswerCardOperation.ANSWER_CARD_APPROVE, id(affectedRound.reviewId()));
+
+        verify(mapper).shareVersion(9007199254740997L);
+        var approval = impactActions.getLast();
+        assertThat(approval.kind()).isEqualTo("APPROVED");
+        assertThat(approval.baseRevisionId()).isEqualTo(id(firstPublished.revisionId()));
+        assertThat(approval.revisionId()).isEqualTo(id(resolved.revisionId()));
+        assertThat(approval.reviewId()).isEqualTo(id(affectedRound.reviewId()));
+        assertThat(approval.responsibleId()).isEqualTo(3L);
+        assertThat(approval.sourceCut()).isEqualTo(50L);
+        assertThat(approval.occurredAt()).isEqualTo(firstApproval.occurredAt());
+        verify(mapper).completeImpactTask(card, id(firstPublished.revisionId()), id(resolved.revisionId()),
+                id(affectedRound.reviewId()), 3, 50, now);
+    }
+
+    @Test
+    void approvalRollsBackWhenImpactClosureCannotSaveEverySourceSnapshot() {
+        long card = id(create().cardId());
+        assign(card, 1, 3, 3);
+        var firstRound = run(1, card, AnswerCardOperation.ANSWER_CARD_SUBMIT, null);
+        var firstPublished = run(2, card, AnswerCardOperation.ANSWER_CARD_APPROVE, id(firstRound.reviewId()));
+        run(1, card, AnswerCardOperation.ANSWER_CARD_SAVE, null);
+        var affectedRound = run(1, card, AnswerCardOperation.ANSWER_CARD_SUBMIT, null);
+        var originalActionCount = impactActions.size();
+        when(mapper.completeImpactTask(card, id(firstPublished.revisionId()), id(affectedRound.revisionId()),
+                id(affectedRound.reviewId()), 3, 50, now)).thenReturn(-1);
+
+        assertThatThrownBy(() -> run(2, card, AnswerCardOperation.ANSWER_CARD_APPROVE, id(affectedRound.reviewId())))
+                .isInstanceOf(AnswerCardFailure.class);
+
+        assertThat(cards.get(card).publishedRevisionId()).isEqualTo(id(firstPublished.revisionId()));
+        assertThat(rounds.get(id(affectedRound.reviewId())).state()).isEqualTo(AnswerCardReviewState.IN_REVIEW);
+        assertThat(impactActions).hasSize(originalActionCount);
+    }
+
+    @Test
+    void unchangedAnswerAndCancelledPolicyEachRequireANewBasisRevisionBeforeClosureApproval() {
+        long card = id(create().cardId());
+        assign(card, 1, 3, 3);
+        var firstRound = run(1, card, AnswerCardOperation.ANSWER_CARD_SUBMIT, null);
+        var firstPublished = run(2, card, AnswerCardOperation.ANSWER_CARD_APPROVE, id(firstRound.reviewId()));
+        currentSource = 103;
+        declaration = 1;
+
+        var unchangedAnswer = run(1, card, AnswerCardOperation.ANSWER_CARD_SAVE, null);
+        var unchangedRound = run(1, card, AnswerCardOperation.ANSWER_CARD_SUBMIT, null);
+        var unchangedResolved = run(2, card, AnswerCardOperation.ANSWER_CARD_APPROVE, id(unchangedRound.reviewId()));
+
+        assertThat(revisions.get(id(firstPublished.revisionId())).answer()).isEqualTo("审定答案");
+        assertThat(revisions.get(id(unchangedAnswer.revisionId())).answer()).isEqualTo("审定答案");
+        assertThat(bindings.get(id(unchangedAnswer.revisionId())).getFirst().versionId()).isEqualTo(103L);
+
+        answerText = "原政策已取消，按新政策核对";
+        currentSource = 104;
+        declaration = 2;
+        var cancelledPolicy = run(1, card, AnswerCardOperation.ANSWER_CARD_SAVE, null);
+        var cancelledRound = run(1, card, AnswerCardOperation.ANSWER_CARD_SUBMIT, null);
+        var cancelledResolved = run(2, card, AnswerCardOperation.ANSWER_CARD_APPROVE, id(cancelledRound.reviewId()));
+
+        assertThat(revisions.get(id(cancelledPolicy.revisionId())).answer()).isEqualTo("原政策已取消，按新政策核对");
+        assertThat(bindings.get(id(cancelledPolicy.revisionId())).getFirst().versionId()).isEqualTo(104L);
+        verify(mapper).completeImpactTask(card, id(firstPublished.revisionId()), id(unchangedResolved.revisionId()),
+                id(unchangedRound.reviewId()), 3, 50, now);
+        verify(mapper).completeImpactTask(card, id(unchangedResolved.revisionId()), id(cancelledResolved.revisionId()),
+                id(cancelledRound.reviewId()), 3, 50, now);
+    }
+
+    @Test
     void lockInterleavingAndLateSecondDecisionCannotOverwriteTerminalFact() {
         long card = id(create().cardId());
         assign(card, 1, 3, 3);
@@ -332,6 +443,7 @@ class AnswerCardWorkflowTest {
         assertThat(cards).isEmpty();
         assertThat(revisions).isEmpty();
         assertThat(commands).isEmpty();
+        assertThat(impactActions).isEmpty();
     }
 
     @Test
@@ -343,17 +455,74 @@ class AnswerCardWorkflowTest {
         assign(card, 1, 4, 6);
         assertThat(settings.get(card).firstAssignedOn()).isEqualTo(LocalDate.of(2026, 11, 30));
         assertThat(AnswerCardRules.dueDate(settings.get(card))).isEqualTo(LocalDate.of(2027, 5, 30));
+        var assignment = impactActions.getLast();
+        assertThat(assignment.kind()).isEqualTo("ASSIGNED");
+        verify(mapper).advanceImpactTenure(card, assignment.baseRevisionId(), assignment.cardVersion());
         assertThatThrownBy(() -> run(3, card, AnswerCardOperation.ANSWER_CARD_CONFIRM, null)).isInstanceOf(AnswerCardFailure.class);
         currentSource = 103;
         assertThatThrownBy(() -> run(4, card, AnswerCardOperation.ANSWER_CARD_CONFIRM, null)).isInstanceOf(AnswerCardFailure.class);
         currentSource = 102;
         var confirmation = intent(card, AnswerCardOperation.ANSWER_CARD_CONFIRM, null);
+        int actionsBeforeConfirmation = impactActions.size();
         service.execute(4, "confirm", confirmation);
         service.execute(4, "confirm", confirmation);
         assertThat(confirmations).hasSize(1);
+        assertThat(impactActions).hasSize(actionsBeforeConfirmation);
+        verify(mapper, never()).completeImpactTask(anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), any());
         assertThat(revisions.get(cards.get(card).publishedRevisionId()).effectiveUntil()).isNull();
         run(1, card, AnswerCardOperation.ANSWER_CARD_SAVE, null);
         assertThatThrownBy(() -> run(4, card, AnswerCardOperation.ANSWER_CARD_CONFIRM, null)).isInstanceOf(AnswerCardFailure.class);
+    }
+
+    @Test
+    void assignmentTenureAdvancesOnlyForActualRecipientChangesAndCanReturnToPreviousOwner() {
+        long card = id(create().cardId());
+        assign(card, 1, 3, 3);
+        var submitted = run(1, card, AnswerCardOperation.ANSWER_CARD_SUBMIT, null);
+        var approved = run(2, card, AnswerCardOperation.ANSWER_CARD_APPROVE, id(submitted.reviewId()));
+        long baseRevision = id(approved.revisionId());
+        int beforeCycleOnly = impactActions.size();
+        LocalDate firstAssignedOn = settings.get(card).firstAssignedOn();
+
+        assign(card, 1, 3, 6);
+
+        assertThat(impactActions).hasSize(beforeCycleOnly);
+        assertThat(settings.get(card).responsibleUserId()).isEqualTo(3L);
+        assertThat(settings.get(card).cycleMonths()).isEqualTo(6);
+        assertThat(settings.get(card).firstAssignedOn()).isEqualTo(firstAssignedOn);
+
+        var current = cards.get(card);
+        var setting = settings.get(card);
+        long recipientB = 9007199254740993L;
+        var moveToB = new AnswerCardIntent(AnswerCardOperation.ANSWER_CARD_STEWARDSHIP_UPDATE, 9, card, null, null,
+                null, current.cardVersion(), null, setting.stewardshipVersion(), recipientB, 6, null, null);
+        var moved = service.execute(1, "move-to-b", moveToB);
+        var replay = service.execute(1, "move-to-b", moveToB);
+        assertThat(replay.replayed()).isTrue();
+        assertThat(impactActions.getLast().kind()).isEqualTo("ASSIGNED");
+        assertThat(impactActions.getLast().responsibleId()).isEqualTo(recipientB);
+        assertThat(impactActions.getLast().baseRevisionId()).isEqualTo(baseRevision);
+        verify(mapper).advanceImpactTenure(card, baseRevision, id(moved.cardVersion()));
+
+        int afterTransfer = impactActions.size();
+        assign(card, 1, recipientB, 12);
+        assertThat(impactActions).hasSize(afterTransfer);
+        assertThat(settings.get(card).responsibleUserId()).isEqualTo(recipientB);
+
+        assign(card, 1, 3, 12);
+        assertThat(impactActions.getLast().kind()).isEqualTo("ASSIGNED");
+        assertThat(impactActions.getLast().responsibleId()).isEqualTo(3L);
+        assertThat(settings.get(card).firstAssignedOn()).isEqualTo(firstAssignedOn);
+        verify(mapper).advanceImpactTenure(card, baseRevision, impactActions.getLast().cardVersion());
+
+        var beforeIneligible = List.copyOf(impactActions);
+        var beforeStewardship = settings.get(card);
+        when(queries.eligible(card, baseRevision, 4L, false)).thenReturn(false);
+        assertThatThrownBy(() -> assign(card, 1, 4, 12))
+                .isInstanceOfSatisfying(AnswerCardFailure.class,
+                        failure -> assertThat(failure.reason()).isEqualTo("STEWARD_INELIGIBLE"));
+        assertThat(impactActions).containsExactlyElementsOf(beforeIneligible);
+        assertThat(settings.get(card)).isEqualTo(beforeStewardship);
     }
 
     @Test
@@ -450,7 +619,7 @@ class AnswerCardWorkflowTest {
     }
 
     private AnswerCardContent content() {
-        return new AnswerCardContent("问题", List.of("常见问法"), "审定答案", "适用范围", new AnswerCardDates(null, "UNDECLARED", null),
+        return new AnswerCardContent("问题", List.of("常见问法"), answerText, "适用范围", new AnswerCardDates(null, "UNDECLARED", null),
                 List.of(new AnswerCardSourceKey(101, currentSource, declaration)));
     }
 
@@ -468,6 +637,11 @@ class AnswerCardWorkflowTest {
             restore.add(() -> {
                 confirmations.clear();
                 confirmations.addAll(previousConfirmations);
+            });
+            var previousImpactActions = List.copyOf(impactActions);
+            restore.add(() -> {
+                impactActions.clear();
+                impactActions.addAll(previousImpactActions);
             });
             return restore;
         }

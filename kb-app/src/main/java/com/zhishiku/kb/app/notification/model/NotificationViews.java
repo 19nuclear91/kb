@@ -25,7 +25,7 @@ public final class NotificationViews {
     public record Item(
             @Schema(description = "通知UUID")
             UUID notificationId,
-            @Schema(description = "REVIEW_*审核、COMMENT_REPLIED评论回复、GAP_*知识问题、SUBSCRIBED_VERSION_PUBLISHED订阅发布、KNOWLEDGE_WEEKLY_DIGEST周报")
+            @Schema(description = "固定提醒类型：审核、评论、知识问题、订阅更新、周报、答案卡复核、答案卡需改派或历史汇总")
             NotificationType type,
             @Schema(description = "服务端固定提示，不含源正文")
             String prompt,

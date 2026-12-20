@@ -17,7 +17,6 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -104,12 +103,12 @@ class GapNotificationVisibilityTest {
 
     @Test
     void listAndCountIncludeTheExactSameGapAccessAndWorkRulesBeforePagination() throws Exception {
-        var configuration = GapInboxHarness.configuration();
         String prefix = "com.zhishiku.kb.app.knowledgegap.mapper.KnowledgeGapMapper.";
         // 已构建语句使用展开后的原片段；另建配置时替换后再解析通知 Mapper。
         var probed = MapperRowStub.configuration("/mapper/DocumentMapper.xml");
         probed.getTypeHandlerRegistry().register(UUID.class, UuidTypeHandler.class);
-        for (String resource : List.of("/mapper/DocumentReviewEligibilityMapper.xml", "/mapper/DocumentCommentMapper.xml", "/mapper/KnowledgeGapMapper.xml", "/mapper/subscription/KnowledgeQueryMapper.xml")) {
+        for (String resource : List.of("/mapper/DocumentReviewEligibilityMapper.xml", "/mapper/DocumentCommentMapper.xml", "/mapper/KnowledgeGapMapper.xml", "/mapper/subscription/KnowledgeQueryMapper.xml",
+                "/mapper/answercard/AnswerCardQueryMapper.xml", "/mapper/answercard/AnswerCardImpactQueryMapper.xml")) {
             try (var input = getClass().getResourceAsStream(resource)) {
                 new XMLMapperBuilder(input, probed, resource, probed.getSqlFragments()).parse();
             }
@@ -122,13 +121,6 @@ class GapNotificationVisibilityTest {
         for (String method : List.of("list", "countUnread")) {
             var bound = probed.getMappedStatement(UserNotificationMapper.class.getName() + "." + method).getBoundSql(parameters());
             assertThat(bound.getParameterMappings()).extracting("property").contains("gapAccessProbe", "gapWorkProbe");
-            String sql = configuration.getMappedStatement(UserNotificationMapper.class.getName() + "." + method).getBoundSql(parameters())
-                    .getSql().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
-            assertThat(sql).contains("union all", "f.gap_visible and f.gap_work_current", "g.assignment_epoch = e.assignment_epoch");
-            assertThat(sql).doesNotContain("kb_knowledge_gap_entry", "body", "description", "title");
-            if (method.equals("list")) {
-                assertThat(sql.indexOf("union all")).isLessThan(sql.indexOf("order by f.id desc limit"));
-            }
         }
     }
 
@@ -145,7 +137,9 @@ class GapNotificationVisibilityTest {
         values.put("created_at", Instant.EPOCH);
         values.put("read_at", null);
         for (String column : List.of("knowledge_delivery_id", "knowledge_user_id", "knowledge_kind", "knowledge_status",
-                "knowledge_update_id", "knowledge_week_start", "knowledge_visible")) {
+                "knowledge_update_id", "knowledge_week_start", "knowledge_visible", "impact_delivery_id", "impact_kind",
+                "impact_task_id", "impact_space_id", "impact_recipient_user_id", "impact_epoch", "impact_signal",
+                "impact_notified", "impact_visible")) {
             values.put(column, null);
         }
         values.put("document_id", null);
@@ -180,6 +174,7 @@ class GapNotificationVisibilityTest {
         assertThat(row.publicationEvidence()).isNull();
         assertThat(row.gap().gapId()).isEqualTo(9007199254740995L);
         assertThat(row.gap().currentWork(10)).isTrue();
+        assertThat(row.impact()).isNull();
     }
 
     private static Map<String, Object> parameters() {

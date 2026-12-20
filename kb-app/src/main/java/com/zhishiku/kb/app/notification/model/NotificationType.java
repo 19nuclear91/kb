@@ -19,7 +19,10 @@ public enum NotificationType {
     GAP_WITHDRAWN("知识问题已被提问者撤回"),
     GAP_CLOSED("知识问题已带原因关闭"),
     SUBSCRIBED_VERSION_PUBLISHED("你订阅的资料有新发布"),
-    KNOWLEDGE_WEEKLY_DIGEST("你的知识更新周报已生成");
+    KNOWLEDGE_WEEKLY_DIGEST("你的知识更新周报已生成"),
+    ANSWER_CARD_IMPACT_REVIEW("你负责的标准答案需要复核"),
+    ANSWER_CARD_IMPACT_REASSIGN("有标准答案需要重新指定责任人"),
+    ANSWER_CARD_IMPACT_SUMMARY("你负责的标准答案有历史变更待复核");
 
     private static final Map<String, NotificationType> BY_SOURCE = Map.ofEntries(
             Map.entry("REVIEW_SUBMITTED", REVIEW_SUBMITTED), Map.entry("REVIEW_APPROVED", REVIEW_APPROVED),
@@ -47,6 +50,11 @@ public enum NotificationType {
 
     public boolean knowledgeSubscription() {
         return this == SUBSCRIBED_VERSION_PUBLISHED || this == KNOWLEDGE_WEEKLY_DIGEST;
+    }
+
+    public boolean answerCardImpact() {
+        return this == ANSWER_CARD_IMPACT_REVIEW || this == ANSWER_CARD_IMPACT_REASSIGN
+                || this == ANSWER_CARD_IMPACT_SUMMARY;
     }
 
     /** 源事件种类是否明确不产生提醒；未知种类不属于此集合，需安全等待。 */

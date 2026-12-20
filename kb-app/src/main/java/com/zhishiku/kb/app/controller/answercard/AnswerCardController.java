@@ -5,8 +5,10 @@ import com.zhishiku.kb.app.config.EpochAuthenticationInterceptor;
 import com.zhishiku.kb.app.domain.req.answercard.AnswerCardRequests;
 import com.zhishiku.kb.app.domain.vo.answercard.AnswerCardReceipt;
 import com.zhishiku.kb.app.domain.vo.answercard.AnswerCardViews;
+import com.zhishiku.kb.app.domain.vo.answercard.AnswerCardImpactViews;
 import com.zhishiku.kb.app.enums.answercard.AnswerCardOperation;
 import com.zhishiku.kb.app.service.answercard.AnswerCardFailure;
+import com.zhishiku.kb.app.service.answercard.AnswerCardImpactReadService;
 import com.zhishiku.kb.app.service.answercard.AnswerCardReadService;
 import com.zhishiku.kb.app.service.answercard.AnswerCardWriteService;
 import com.zhishiku.kb.app.service.impl.answercard.AnswerCardSearchExecutor;
@@ -52,11 +54,112 @@ public class AnswerCardController {
     private final AnswerCardReadService reads;
     private final AnswerCardWriteService writes;
     private final AnswerCardSearchExecutor search;
+    private final AnswerCardImpactReadService impacts;
 
-    public AnswerCardController(AnswerCardReadService reads, AnswerCardWriteService writes, AnswerCardSearchExecutor search) {
+    public AnswerCardController(AnswerCardReadService reads, AnswerCardWriteService writes, AnswerCardSearchExecutor search,
+                                AnswerCardImpactReadService impacts) {
         this.reads = reads;
         this.writes = writes;
         this.search = search;
+        this.impacts = impacts;
+    }
+
+    @GetMapping("/impacts/documents/{documentId}/versions/{versionId}")
+    @Operation(summary = "按固定文档版本查看答案卡影响", description = "只返回完整命中当前授权范围；coverage未完成时不发布全量结论")
+    @Parameters({
+            @Parameter(name = "documentId", in = ParameterIn.PATH, required = true, description = "文档正整数ID字符串"),
+            @Parameter(name = "versionId", in = ParameterIn.PATH, required = true, description = "固定发布版本正整数ID字符串"),
+            @Parameter(name = "status", in = ParameterIn.QUERY, description = "可选状态：PENDING、EDITING、IN_REVIEW、BLOCKED、COMPLETED"),
+            @Parameter(name = "limit", in = ParameterIn.QUERY, description = "每页1至100条，默认20"),
+            @Parameter(name = "cursor", in = ParameterIn.QUERY, description = "绑定主体、目标版本及状态的续页游标")
+    })
+    @ApiResponse(responseCode = "200", description = "R包装的可见影响、覆盖状态和授权状态计数", useReturnTypeSchema = true)
+    public ResponseEntity<R<AnswerCardImpactViews.DocumentPage>> impactDocuments(
+            @Parameter(name = "documentId", in = ParameterIn.PATH, required = true, description = "文档正整数ID字符串")
+            @PathVariable
+            String documentId,
+            @Parameter(name = "versionId", in = ParameterIn.PATH, required = true, description = "固定发布版本正整数ID字符串")
+            @PathVariable
+            String versionId,
+            HttpServletRequest request) {
+        long actor = actor(request);
+        var input = AnswerCardImpactInput.page(request, false);
+        return ok(impacts.documents(actor, AnswerCardInput.number(documentId, false),
+                AnswerCardInput.number(versionId, false), input));
+    }
+
+    @GetMapping("/impacts/mine")
+    @Operation(summary = "查询本人标准答案变更复核清单", description = "默认仅未完成；COMPLETED按结案责任人归属")
+    @Parameters({
+            @Parameter(name = "spaceId", in = ParameterIn.QUERY, description = "可选卡片所属空间正整数ID字符串"),
+            @Parameter(name = "status", in = ParameterIn.QUERY, description = "可选状态：PENDING、EDITING、IN_REVIEW、BLOCKED、COMPLETED"),
+            @Parameter(name = "limit", in = ParameterIn.QUERY, description = "每页1至100条，默认20"),
+            @Parameter(name = "cursor", in = ParameterIn.QUERY, description = "绑定本人、空间和状态的续页游标")
+    })
+    @ApiResponse(responseCode = "200", description = "R包装的本人当前可见复核项目，不包含隐藏总数", useReturnTypeSchema = true)
+    public ResponseEntity<R<AnswerCardImpactViews.Page<AnswerCardImpactViews.Item>>> impactMine(HttpServletRequest request) {
+        long actor = actor(request);
+        return ok(impacts.mine(actor, AnswerCardImpactInput.page(request, true)));
+    }
+
+    @GetMapping("/impacts/tasks/{taskId}")
+    @Operation(summary = "读取固定答案卡影响待办", description = "按原发布修订、依据目标及当前资格核对；审核意见不在此响应")
+    @ApiResponse(responseCode = "200", description = "R包装的固定待办、来源摘要和结案证据", useReturnTypeSchema = true)
+    public ResponseEntity<R<AnswerCardImpactViews.Task>> impactTask(
+            @Parameter(name = "taskId", in = ParameterIn.PATH, required = true, description = "复核待办正整数ID字符串")
+            @PathVariable
+            String taskId,
+            HttpServletRequest request) {
+        long actor = actor(request);
+        AnswerCardInput.page(request, null);
+        return ok(impacts.task(actor, AnswerCardInput.number(taskId, false)));
+    }
+
+    @GetMapping("/impacts/tasks/{taskId}/changes")
+    @Operation(summary = "分页读取固定来源变化", description = "区分事件发生与系统登记时间，不包含结案快照")
+    @Parameters({
+            @Parameter(name = "taskId", in = ParameterIn.PATH, required = true, description = "复核待办正整数ID字符串"),
+            @Parameter(name = "limit", in = ParameterIn.QUERY, description = "每页1至100条，默认20"),
+            @Parameter(name = "cursor", in = ParameterIn.QUERY, description = "绑定本人和固定待办的续页游标")
+    })
+    @ApiResponse(responseCode = "200", description = "R包装的固定来源变化历史页", useReturnTypeSchema = true)
+    public ResponseEntity<R<AnswerCardImpactViews.TaskPage<AnswerCardImpactViews.Change>>> impactChanges(
+            @Parameter(name = "taskId", in = ParameterIn.PATH, required = true, description = "复核待办正整数ID字符串")
+            @PathVariable
+            String taskId,
+            HttpServletRequest request) {
+        long actor = actor(request);
+        var page = impacts.changes(actor, AnswerCardInput.number(taskId, false),
+                AnswerCardImpactInput.page(request, false, false));
+        return ok(new AnswerCardImpactViews.TaskPage<>(taskId, page));
+    }
+
+    @GetMapping("/impacts/tasks/{taskId}/history")
+    @Operation(summary = "分页读取待办处理历史", description = "返回固定动作摘要和业务时间，不披露审核意见")
+    @Parameters({
+            @Parameter(name = "taskId", in = ParameterIn.PATH, required = true, description = "复核待办正整数ID字符串"),
+            @Parameter(name = "limit", in = ParameterIn.QUERY, description = "每页1至100条，默认20"),
+            @Parameter(name = "cursor", in = ParameterIn.QUERY, description = "绑定本人和固定待办的续页游标")
+    })
+    @ApiResponse(responseCode = "200", description = "R包装的处理历史页", useReturnTypeSchema = true)
+    public ResponseEntity<R<AnswerCardImpactViews.TaskPage<AnswerCardImpactViews.History>>> impactHistory(
+            @Parameter(name = "taskId", in = ParameterIn.PATH, required = true, description = "复核待办正整数ID字符串")
+            @PathVariable
+            String taskId,
+            HttpServletRequest request) {
+        long actor = actor(request);
+        var page = impacts.history(actor, AnswerCardInput.number(taskId, false),
+                AnswerCardImpactInput.page(request, false, false));
+        return ok(new AnswerCardImpactViews.TaskPage<>(taskId, page));
+    }
+
+    @GetMapping("/impacts/initialization")
+    @Operation(summary = "读取答案卡影响存量初始化进度", description = "仅运营报告读取功能；不提供资源、人员和下钻筛选")
+    @ApiResponse(responseCode = "200", description = "R包装的全局阶段与进度固定摘要", useReturnTypeSchema = true)
+    public ResponseEntity<R<AnswerCardImpactViews.Initialization>> impactInitialization(HttpServletRequest request) {
+        long actor = actor(request);
+        AnswerCardInput.page(request, null);
+        return ok(impacts.initialization(actor));
     }
 
     @GetMapping

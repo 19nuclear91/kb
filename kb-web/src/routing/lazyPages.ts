@@ -43,3 +43,4 @@ export const AnswerCardDetailPage = lazyPage(() => import('../pages/AnswerCardDe
 export const AnswerCardWorkspacesPage = lazyPage(() => import('../pages/AnswerCardWorkspacesPage.vue'));
 export const AnswerCardWorkspacePage = lazyPage(() => import('../pages/AnswerCardWorkspacePage.vue'));
 export const AnswerCardManagementPage = lazyPage(() => import('../pages/AnswerCardManagementPage.vue'));
+export const AnswerCardImpactTaskPage = lazyPage(() => import('../pages/AnswerCardImpactTaskPage.vue'));

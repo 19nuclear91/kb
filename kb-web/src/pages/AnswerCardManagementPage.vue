@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
 import { ElButton, ElInput } from 'element-plus';
-import { RouterLink } from 'vue-router';
+import { RouterLink, useRoute } from 'vue-router';
 import { useSession } from '../SessionProvider';
 import { useAdminAccess } from '../admin/access';
 import PageHeader from '../ui/PageHeader.vue';
@@ -16,23 +16,41 @@ import { CardError } from '../answerCards/protocol';
 import { stewardLabel } from '../answerCards/labels';
 import { useCardResource } from '../answerCards/useCardResource';
 import type { Person } from '../answerCards/types';
-const auth = useSession(), access = useAdminAccess(), space = ref(''), cursor = ref<string | null>(null), selected = ref(''), name = ref(''), candidate = shallowRef<Person | null>(null), months = ref(6), notice = ref('');
+const auth = useSession(), access = useAdminAccess(), route = useRoute(), space = ref(String(route.params.spaceId ?? '')), cursor = ref<string | null>(null), selected = ref(''), name = ref(''), candidate = shallowRef<Person | null>(null), months = ref(6), notice = ref('');
 const commands = useCardCommands(), key = computed(() => `card:${selected.value}`), pending = computed(() => commands.value.entries.get(key.value));
-const list = useCardResource(() => space.value && access.canManageSpace(space.value) ? `${space.value}:${cursor.value ?? ''}` : null,
-  signal => cardApi.management(auth.session, { spaceId: space.value, cursor: cursor.value }, signal), denied);
+const list = useCardResource(() => space.value && access.canManageSpace(space.value) ? `${space.value}:${cursor.value ?? ''}:${access.factsKey ?? ''}` : null,
+  async signal => {
+    const spaceId = space.value, after = cursor.value;
+    const result = await cardApi.management(auth.session, { spaceId, cursor: after }, signal);
+    if (result.items.some(card => card.spaceId !== spaceId) || after && result.nextCursor === after) throw new CardError(503);
+    return result;
+  }, denied);
 const detail = useCardResource(() => selected.value && access.canManageSpace(space.value) ? `${space.value}:${selected.value}:${access.factsKey ?? ''}` : null,
-  signal => cardApi.steward(auth.session, selected.value, signal), denied);
+  async signal => {
+    const spaceId = space.value, cardId = selected.value;
+    const result = await cardApi.steward(auth.session, cardId, signal);
+    if (result.spaceId !== spaceId || result.cardId !== cardId) throw new CardError(503);
+    return result;
+  }, denied);
 const submitted = shallowRef<{ name: string; cursor: string | null; serial: number } | null>(null); let serial = 0, generation = 0, live = true;
 const candidates = useCardResource(() => selected.value && detail.data.value && !detail.data.value.spaceArchived && submitted.value && !pending.value
   ? `${selected.value}:${JSON.stringify(submitted.value)}` : null,
   signal => cardApi.candidates(auth.session, selected.value, submitted.value!.name, submitted.value!.cursor, signal), denied);
-function denied() { candidate.value = null; name.value = ''; submitted.value = null; if (selected.value) commands.value.abandon(key.value); access.check(true); }
-watch(space, () => { cursor.value = null; selected.value = ''; });
+function denied(status: number) {
+  if (pending.value?.intent.operation === 'ANSWER_CARD_STEWARDSHIP_UPDATE') commands.value.abandon(key.value);
+  list.clear(); selected.value = ''; notice.value = new CardError(status).message;
+  access.check(true);
+}
+watch([space, () => auth.state.epoch, () => auth.state.phase], () => {
+  cursor.value = null; selected.value = ''; notice.value = '';
+}, { flush: 'sync' });
+watch(() => String(route.params.spaceId ?? ''), value => { space.value = value; cursor.value = null; selected.value = ''; }, { flush: 'sync' });
 watch([selected, () => auth.state.epoch], () => { generation++; candidate.value = null; name.value = ''; submitted.value = null; notice.value = ''; }, { flush: 'sync' });
 watch(() => access.canManageSpace(space.value), allowed => {
   if (!allowed) {
     generation++; candidate.value = null; name.value = ''; submitted.value = null;
-    if (access.spaceStatus === 'ready') commands.value.abandon(key.value);
+    if (access.spaceStatus === 'ready' && pending.value?.intent.operation === 'ANSWER_CARD_STEWARDSHIP_UPDATE') commands.value.abandon(key.value);
+    selected.value = ''; cursor.value = null; notice.value = '';
   }
 }, { flush: 'sync' });
 watch(() => detail.data.value, value => { months.value = value?.stewardship.cycleMonths ?? 6; });
@@ -65,8 +83,9 @@ async function abandon() {
 }
 </script>
 <template>
-  <PageHeader title="标准答案责任人管理" description="只显示管理所需身份与状态；改派不重新计算首次指定日" />
-  <RouterLink to="/answer-cards">返回标准答案</RouterLink><SpacePicker v-model="space" managed required />
+  <PageHeader :title="route.params.spaceId ? '指定空间责任人管理' : '标准答案责任人管理'" description="只显示管理所需身份与状态；改派不重新计算首次指定日" />
+  <RouterLink to="/answer-cards">返回标准答案</RouterLink><span v-if="route.params.spaceId">固定空间 {{ space }}</span><SpacePicker v-else v-model="space" managed required />
+  <p v-if="route.params.spaceId && access.spaceStatus === 'ready' && !access.canManageSpace(space)" role="alert">指定空间不存在或当前不可管理。</p>
   <ElButton @click="list.reload">重读管理清单</ElButton><Feedback :loading="list.loading.value" :error="list.error.value" />
   <article v-for="card in list.data.value?.items" :key="card.cardId" class="panel"><ElButton @click="selected = card.cardId">管理卡片 {{ card.cardId }}</ElButton>
     <p>{{ card.workflowState }} · {{ stewardLabel[card.stewardship.state] }} · {{ card.stewardship.responsible?.displayName ?? '尚未指定' }}</p></article>

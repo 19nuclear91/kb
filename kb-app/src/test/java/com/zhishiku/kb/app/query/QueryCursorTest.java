@@ -47,9 +47,32 @@ class QueryCursorTest {
         String token = QueryCursor.encode("audit", Map.of(), 8, from.plusSeconds(1), from, to);
         assertThat(QueryCursor.decode(token, "audit").from()).isEqualTo(from);
         assertThat(QueryCursor.decode(token, "audit").to()).isEqualTo(to);
+        String audit = new String(Base64.getUrlDecoder().decode(token), StandardCharsets.UTF_8);
+        String extra = audit.replace("\"id\":8", "\"id\":8,\"position\":0");
+        String mixed = Base64.getUrlEncoder().withoutPadding().encodeToString(extra.getBytes(StandardCharsets.UTF_8));
+        assertThatThrownBy(() -> QueryCursor.decode(mixed, "audit")).isInstanceOf(QueryException.class);
         var page = QueryPage.slice(List.of(1L, 2L, 3L), 2, id -> QueryCursor.encode("users", Map.of(), id));
         assertThat(page.items()).containsExactly(1L, 2L);
         assertThat(QueryCursor.decode(page.nextCursor(), "users").id()).isEqualTo(2);
         assertThat(QueryPage.slice(List.of(), 20, Object::toString).nextCursor()).isNull();
+    }
+
+    @Test
+    void compositeImpactChangeCursorBindsEventPositionAndIdentity() {
+        var filters = QueryParameters.filters("actor", 7L, "task", 19L, "limit", 20);
+        String token = QueryCursor.encode("answer-card-impact-changes", filters, 33, 9007199254740995L);
+        var cursor = QueryCursor.decode(token, "answer-card-impact-changes");
+
+        assertThat(cursor.id()).isEqualTo(33);
+        assertThat(cursor.position()).isEqualTo(9007199254740995L);
+        cursor.verify("answer-card-impact-changes", filters);
+        assertThatThrownBy(() -> cursor.verify("answer-card-impact-changes",
+                QueryParameters.filters("actor", 8L, "task", 19L, "limit", 20))).isInstanceOf(QueryException.class);
+        assertThatThrownBy(() -> cursor.verify("answer-card-impact-changes",
+                QueryParameters.filters("actor", 7L, "task", 20L, "limit", 20))).isInstanceOf(QueryException.class);
+        assertThatThrownBy(() -> QueryCursor.decode(QueryCursor.encode("other", filters, 33),
+                "answer-card-impact-changes")).isInstanceOf(QueryException.class);
+        assertThatThrownBy(() -> QueryCursor.decode(QueryCursor.encode("answer-card-impact-changes", filters, 33),
+                "answer-card-impact-changes")).isInstanceOf(QueryException.class);
     }
 }

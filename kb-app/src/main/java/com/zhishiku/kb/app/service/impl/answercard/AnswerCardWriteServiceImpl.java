@@ -7,6 +7,7 @@ import com.zhishiku.kb.app.auth.service.PermissionService;
 import com.zhishiku.kb.app.domain.answercard.AnswerCard;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardBranch;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardConfirmation;
+import com.zhishiku.kb.app.domain.answercard.AnswerCardImpactAction;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardRevision;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardReview;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardSource;
@@ -100,6 +101,7 @@ public class AnswerCardWriteServiceImpl implements AnswerCardWriteService {
             case ANSWER_CARD_STEWARDSHIP_UPDATE -> assign(input, current, now, today);
             case ANSWER_CARD_CONFIRM -> confirm(handle, input, current, now, today);
         };
+        recordImpactAction(input, current, receipt, priorSetting, now);
         var summary = new LinkedHashMap<String, Object>();
         summary.put("cardId", Long.parseLong(receipt.cardId()));
         summary.put("spaceId", input.spaceId());
@@ -150,6 +152,52 @@ public class AnswerCardWriteServiceImpl implements AnswerCardWriteService {
                 Long.parseLong(receipt.cardId()), input.operation().name(), commands.write(beforeSummary), commands.write(summary));
         commands.save(binding, receipt);
         return receipt;
+    }
+
+    private void recordImpactAction(AnswerCardIntent input, AnswerCard previousCard, AnswerCardReceipt receipt,
+                                    AnswerCardStewardship previousStewardship, OffsetDateTime now) {
+        String kind = switch (input.operation()) {
+            case ANSWER_CARD_CREATE, ANSWER_CARD_SAVE -> "DRAFT";
+            case ANSWER_CARD_SUBMIT -> "IN_REVIEW";
+            case ANSWER_CARD_APPROVE -> "APPROVED";
+            case ANSWER_CARD_REJECT -> "REJECTED";
+            case ANSWER_CARD_WITHDRAW -> "WITHDRAWN";
+            case ANSWER_CARD_STEWARDSHIP_UPDATE -> {
+                var current = mapper.stewardship(Long.parseLong(receipt.cardId()));
+                yield previousStewardship == null || !Objects.equals(current.responsibleUserId(), previousStewardship.responsibleUserId())
+                        ? "ASSIGNED" : null;
+            }
+            case ANSWER_CARD_CONFIRM -> null;
+        };
+        if (kind == null) {
+            return;
+        }
+        long cardId = Long.parseLong(receipt.cardId());
+        var currentStewardship = mapper.stewardship(cardId);
+        var action = new AnswerCardImpactAction(cardId, Long.parseLong(receipt.cardVersion()),
+                previousCard == null ? null : previousCard.publishedRevisionId(),
+                parse(receipt.branchId()), parse(receipt.revisionId()), parse(receipt.reviewId()), kind,
+                currentStewardship == null ? null : currentStewardship.responsibleUserId(), mapper.impactCut(), now);
+        one(mapper.insertImpactAction(action));
+        Long actionId = mapper.impactActionId(cardId, action.cardVersion());
+        if (actionId == null || actionId <= 0) {
+            throw AnswerCardFailure.unavailable();
+        }
+        mapper.recordImpactActionHistory(actionId);
+        if ("ASSIGNED".equals(kind) && action.baseRevisionId() != null) {
+            int advanced = mapper.advanceImpactTenure(cardId, action.baseRevisionId(), action.cardVersion());
+            if (advanced < 0 || advanced > 1) {
+                throw AnswerCardFailure.unavailable();
+            }
+        }
+        if ("APPROVED".equals(kind) && action.baseRevisionId() != null && currentStewardship != null
+                && action.reviewId() != null && action.revisionId() != null) {
+            int completed = mapper.completeImpactTask(cardId, action.baseRevisionId(), action.revisionId(), action.reviewId(),
+                    currentStewardship.responsibleUserId(), action.sourceCut(), action.occurredAt());
+            if (completed < 0) {
+                throw AnswerCardFailure.unavailable();
+            }
+        }
     }
 
     @Override
@@ -405,7 +453,12 @@ public class AnswerCardWriteServiceImpl implements AnswerCardWriteService {
                 throw AnswerCardFailure.hidden();
             }
         }
-        for (long version : all.stream().map(AnswerCardSourceKey::versionId).distinct().sorted().toList()) {
+        var versions = new TreeSet<Long>();
+        all.forEach(source -> versions.add(source.versionId()));
+        if (input.operation() == AnswerCardOperation.ANSWER_CARD_APPROVE && !documents.isEmpty()) {
+            versions.addAll(mapper.currentVersionIds(documents));
+        }
+        for (long version : versions) {
             if (mapper.shareVersion(version) == null) {
                 throw AnswerCardFailure.hidden();
             }

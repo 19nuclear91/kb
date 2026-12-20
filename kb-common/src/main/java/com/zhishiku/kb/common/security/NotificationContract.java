@@ -8,7 +8,8 @@ import java.util.List;
 public enum NotificationContract {
     LEGACY,
     KNOWLEDGE_GAPS_V1,
-    KNOWLEDGE_SUBSCRIPTIONS_V1;
+    KNOWLEDGE_SUBSCRIPTIONS_V1,
+    DOCUMENT_CHANGE_IMPACT_V1;
 
     public static final String HEADER = "X-Kb-Notification-Contract";
 
@@ -17,7 +18,8 @@ public enum NotificationContract {
             return LEGACY;
         }
         if (values.size() != 1 || (!KNOWLEDGE_GAPS_V1.name().equals(values.getFirst())
-                && !KNOWLEDGE_SUBSCRIPTIONS_V1.name().equals(values.getFirst()))) {
+                && !KNOWLEDGE_SUBSCRIPTIONS_V1.name().equals(values.getFirst())
+                && !DOCUMENT_CHANGE_IMPACT_V1.name().equals(values.getFirst()))) {
             throw ApiException.badRequest("通知能力声明无效");
         }
         return valueOf(values.getFirst());

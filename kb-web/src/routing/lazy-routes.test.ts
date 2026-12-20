@@ -104,9 +104,31 @@ it('卡片普通详情独立加载，维护资格不足不下载私有页面，�
   expect(screen.getByRole('button', { name: '退出登录' })).toBeTruthy();
   await fireEvent.click(screen.getByRole('button', { name: '退出登录' })); await screen.findByText(/登录入口/);
 });
+it('本人影响路由仅由卡片维护或审核资格加载，管理路由使用独立空间管理资格', async () => {
+  const impactDenied = harness('/answer-cards/impacts/9007199254740993', { permissions: ['space:manage-all'] });
+  await screen.findByText('当前账号没有此管理页面的读取资格。');
+  expect(loaders.AnswerCardImpactTaskPage).not.toHaveBeenCalled(); impactDenied.view.unmount();
+
+  const mineDenied = harness('/answer-cards/impacts', { permissions: ['answer:card:review'] });
+  await screen.findByText('当前账号没有此管理页面的读取资格。');
+  expect(loaders.AnswerCardWorkspacesPage).not.toHaveBeenCalled(); mineDenied.view.unmount();
+
+  const impactAllowed = harness('/answer-cards/impacts/9007199254740993', { permissions: ['answer:card:review'] });
+  await waitFor(() => expect(loaders.AnswerCardImpactTaskPage).toHaveBeenCalledOnce());
+  expectOnly('AnswerCardImpactTaskPage'); impactAllowed.view.unmount();
+
+  const managementDenied = harness('/answer-cards/management/9', { permissions: ['answer:card:review'] });
+  await screen.findByText('当前账号没有此管理页面的读取资格。');
+  expect(loaders.AnswerCardManagementPage).not.toHaveBeenCalled(); managementDenied.view.unmount();
+
+  const managementAllowed = harness('/answer-cards/management/9', { permissions: ['space:manage-all'] });
+  await waitFor(() => expect(loaders.AnswerCardManagementPage).toHaveBeenCalledOnce());
+  expect(loaders.AnswerCardImpactTaskPage).toHaveBeenCalledOnce();
+  expect(loaders.AnswerCardWorkspacesPage).not.toHaveBeenCalled(); managementAllowed.view.unmount();
+});
 
 it.each(['/documents/1', '/documents/1/compare/20/21', '/admin/users', '/imports', '/imports/9223372036854775807', '/knowledge-gaps', '/knowledge-gaps/new', '/knowledge-gaps/123', '/stewardship',
-  '/answer-cards', '/answer-cards/workspace', '/answer-cards/management', '/answer-cards/123/workspace', '/answer-cards/123/revisions/124'])('地址 %s 在身份未确认、匿名、改密或故障时不调用加载器', async path => {
+  '/answer-cards', '/answer-cards/workspace', '/answer-cards/management', '/answer-cards/impacts', '/answer-cards/impacts/9007199254740993', '/answer-cards/management/9', '/answer-cards/123/workspace', '/answer-cards/123/revisions/124'])('地址 %s 在身份未确认、匿名、改密或故障时不调用加载器', async path => {
   for (const options of [{ saved: false }, { identity: { ...me, mustChangePassword: true } },
     { identity: deferred<Response>().promise }, { identity: new Response(null, { status: 503 }) }]) {
     const h = harness(path, options);

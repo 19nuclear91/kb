@@ -1,6 +1,6 @@
 # 站内通知
 
-用户可在 `/notifications` 查看发给本人的审核、评论回复及按契约纳入的知识问题、订阅发布和周报提醒，未读数显示在导航上。通知只是提醒，不是待办系统：审核待办仍以 `/reviews` 实时工作台为准，问题处理以当前问题详情及合格受理队列为准。标记已读也不等于已经处理。
+用户可在 `/notifications` 查看发给本人的审核、评论回复及按契约纳入的知识问题、订阅发布、周报和标准答案复核提醒，未读数显示在导航上。审核待办以 `/reviews` 实时工作台为准，问题处理以当前问题详情及合格受理队列为准，标准答案复核以固定待办为准。标记已读不会推进业务处理。
 
 知识问题单扩展的后端、新前端、网关及配置已接入独立问题来源、共享收件箱、能力协商和受保护目标，离线验证已完成，2026-11-14 已同步主规格并[归档](../openspec/changes/archive/2026-11-14-knowledge-gap-feedback-loop/)。合同见[通知主规格](../openspec/specs/user-notifications/spec.md)及[通知界面主规格](../openspec/specs/user-web-notifications/spec.md)。本轮未执行迁移或部署，顺序和兼容回退见 [协调发布清单](knowledge-gap-rollout.md)，离线通过及归档不等于真实环境验收。问题处理状态以问题详情为准，通知已读不等于确认解决。
 
@@ -8,7 +8,7 @@
 
 知识订阅V45新增第三来源 `knowledge_delivery_id`，与协作event_id和问题gap_event_id恰一非空。逐次类型SUBSCRIBED_VERSION_PUBLISHED使用最小目标 `{"kind":"KNOWLEDGE_UPDATE","updateId":"UUID"}`；周报KNOWLEDGE_WEEKLY_DIGEST使用 `{"kind":"KNOWLEDGE_DIGEST","digestId":"UUID"}`。目标不含标题、说明、数量、URL或原件地址，详情和未读数使用同源当前阅读规则；一份周报最多计一条，全部不可读时隐藏。已发后取消不改通知身份或首次已读。
 
-当前共三档能力：缺省仅原审核/评论四类，KNOWLEDGE_GAPS_V1增加问题八类，KNOWLEDGE_SUBSCRIPTIONS_V1再增加上述两类。能力头 `X-Kb-Notification-Contract` 必须单值且精确匹配；非法值拒绝，游标绑定原合同，新web列表和导航均使用第三档、不自动降级。已读按本人通知身份执行，不受当前资源隐藏影响。
+当前有四档累积能力：缺省仅原审核/评论四类，KNOWLEDGE_GAPS_V1增加问题八类，KNOWLEDGE_SUBSCRIPTIONS_V1再增加订阅两类，DOCUMENT_CHANGE_IMPACT_V1 再增加答案卡影响三类。能力头 `X-Kb-Notification-Contract` 必须单值且精确匹配；非法值拒绝，游标绑定原合同，新 web 列表和导航使用第四档、不自动降级。已读按本人通知身份执行，不受当前资源隐藏影响。
 
 新派生仅当 `kb.notification.derivation-enabled` 与 `kb.knowledge-subscriptions.derivation-enabled` 同时启用。订阅匹配、周周期和投递采用独立进度与预算；旧协作VERSION_PUBLISHED的DONE保持，不重新打开、不复制旧行。关闭消费者不停止新发布上下文保存。订阅扩展于2026-11-27同步主规格并[归档](../openspec/changes/archive/2026-11-27-knowledge-subscriptions-and-digests/archive-record.md)；升级与恢复见[订阅协调发布](knowledge-subscriptions-rollout.md)，离线证据见[验证记录](../openspec/changes/archive/2026-11-27-knowledge-subscriptions-and-digests/verification.md)；未运行真实迁移、联调或部署。
 
@@ -23,6 +23,8 @@
 | 订阅发布与个人更新 | `kb_knowledge_publication`、`kb_knowledge_update`、`kb_knowledge_update_match` | 订阅模块 | 固定发布归属、原命中代次及频率，不保存说明正文 |
 | 订阅派生与提醒 | `kb_knowledge_match_projection`、`kb_knowledge_week`、`kb_knowledge_delivery` | 订阅模块 | 匹配、周封口与本人提醒独立进度，NOTIFIED与收件箱同事务提交 |
 | 本人通知与已读 | `kb_user_notification` | 通知模块 | 保留协作和问题来源唯一键，新增 `(knowledge_delivery_id, recipient_user_id)` 唯一键，三者来源恰有一个 |
+
+F-12 已加入答案卡影响第四来源及 `DOCUMENT_CHANGE_IMPACT_V1` 契约。当前任职、需改派及初始化汇总提醒已通过进程内回归。V50 尚未执行，真实数据库约束和通知授权行为尚未验证。变更进度见[验证记录](../openspec/changes/archive/2026-12-20-document-change-impact-assistant/verification.md)。
 
 - 通知不复制标题、正文、审核意见、驳回原因、文件名、存储键或凭据。每次读取时按当前权限重新判断是否可见。
 - 源事件不加“已发送”标记，也不会因为派生而删除；派生失败不会撤销已提交的审核。反过来，源事件写入失败时，源业务事务会整体回滚，这与派生失败是两种不同的故障。
@@ -148,7 +150,7 @@ V38 增加独立问题 projection 和收件箱 `gap_event_id`，保留旧协作�
 ### 客户端能力合同
 
 - 列表和未读数缺省只返回旧四类及其可见计数，保留旧游标合同。不会根据 User-Agent 推测支持能力，旧客户端不能看到问题提醒。
-- 新客户端必须在两种读取中均发送单值 `X-Kb-Notification-Contract: KNOWLEDGE_GAPS_V1`，才合并八类 GAP_*；不得混用新列表和旧计数，或失败后去掉能力头重试。
+- 列表和未读数使用同一单值 `X-Kb-Notification-Contract`。`KNOWLEDGE_GAPS_V1` 增加八类问题提醒，`KNOWLEDGE_SUBSCRIPTIONS_V1` 再增加订阅和周报，当前客户端使用 `DOCUMENT_CHANGE_IMPACT_V1`，还可读取三类答案卡提醒。不得混用不同档位的列表和计数，或在失败后去掉能力头重试。
 - 未知、空白、重复或逗号合并的头值返回安全 400。新游标绑定本人及契约，跨契约/跨人使用为 400；契约或账号改变应清空原游标及计数，从首页重新读取。
 - 能力声明不是资格，不扩大本人归属、问题或文档权限。已读入口不要求能力声明，仍只设置本人通知首次已读时间；所有响应 no-store，包括错误。
 
@@ -168,7 +170,7 @@ V38 增加独立问题 projection 和收件箱 `gap_event_id`，保留旧协作�
 
 ### 已读不等于已处理
 
-PUT read 只修改本人通知的 `read_at`，幂等，并保持首次已读时间。即使目标已经不可见，本人的旧通知 UUID 仍可以标记已读，但响应不会回显目标。不存在的通知和他人的通知都返回 404。标记已读不会触发审核、回复或重发提醒；待审提醒被标记已读后，审核待办仍按业务状态存在。
+PUT read 幂等记录本人通知的首次已读时间 `read_at`。日常答案卡复核提醒同时记录首次已读时已提交的知识顺序位置 `impact_read_cut`，用于判断后来分析的变更是否需要再次提醒。即使目标已经不可见，本人的旧通知 UUID 仍可以标记已读，但响应不会回显目标。不存在的通知和他人的通知都返回 404。标记已读不会触发审核、回复或重发提醒；待审提醒被标记已读后，审核待办仍按业务状态存在。
 
 ### 错误
 
@@ -243,3 +245,25 @@ npm run build
 结果（2026-10-26 重跑，结果不变）：105 个测试文件、644 项全部通过，其中通知相关 20 项、导航/路由新增 3 项。新增测试覆盖白名单目标、大整数、共享单在途请求、60/30 秒间隔、隐藏/离线暂停与身份核对、账号切换迟到结果、分页/空页/故障区分、显式已读互斥与待核对、固定版本与轮次以及目标切换。全部使用 mock 会话、受控 Promise、虚拟计时器和 jsdom。类型检查通过。静态构建通过，主 chunk 为 1,210 kB，略高于 1200 kB 的告警阈值，这是告警，不是失败。
 
 以上结果不包含迁移执行、真实 SQL 权限与执行计划、事务回滚和锁互斥、提交顺序、多实例并发、网关或应用启动、浏览器端到端，以及说明文档或 SQL 文本断言。没有启动数据库、Redis、MinIO、Docker 或模型服务。
+
+## 答案卡来源变更提醒（F-12 实施范围）
+
+`document-change-impact-assistant` 的答案卡提醒作为收件箱第四个独立来源，和协作、知识问题、订阅发布及周报分开去重和授权。当前仅覆盖标准答案卡。派生单项提醒时先锁定卡片和待办，再复核提醒工作租约及当前资格；汇总在派生和读取时均核对原成员。V50 尚未执行，真实数据库可见性和派生行为待验证。
+
+新增三种固定提醒：
+
+| 类型 | 固定提示 | 最小目标 |
+|---|---|---|
+| `ANSWER_CARD_IMPACT_REVIEW` | 你负责的标准答案需要复核 | `{"kind":"ANSWER_CARD_IMPACT","taskId":"…"}` |
+| `ANSWER_CARD_IMPACT_REASSIGN` | 有标准答案需要重新指定责任人 | `{"kind":"ANSWER_CARD_MANAGEMENT","spaceId":"…"}` |
+| `ANSWER_CARD_IMPACT_SUMMARY` | 你负责的标准答案有历史变更待复核 | `{"kind":"ANSWER_CARD_IMPACT_LIST"}` |
+
+目标仅包含规范正十进制字符串 ID（汇总目标不带 ID），不附答案、问题、来源、标题、数量、原因或外链。点击时仍按当前会话和当前业务授权读取同一个待办、所属空间的责任人管理页或本人变更复核清单；目标失效时不跳转到同卡新待办，也不自动标记已读。
+
+能力头累积档位更新为四档：缺省为原四类；`KNOWLEDGE_GAPS_V1` 增加问题提醒至 12 类；`KNOWLEDGE_SUBSCRIPTIONS_V1` 再加入订阅发布与周报，共 14 类；`DOCUMENT_CHANGE_IMPACT_V1` 加入上述三类，共 17 类。新客户端的列表、续页和导航未读数必须同时声明最后一档，不能失败后移除能力头降级读取。游标绑定用户和能力合同；旧游标不得跨档使用。空白、重复或未知头值应明确失败，不显示伪空列表或零未读。
+
+复核提醒仅对当前责任任职及仍未完成的待办可见；责任人失格时的改派提醒只对答案卡所属空间的当前合格管理者可见，来源空间管理权不授予收件资格；历史汇总仅在至少有一条原待办仍属于本人且当前可读时可见。来源变更未读时继续合并提醒；用户明确标记原提醒已读后，后续新的有效变更可生成新的提醒，不清空旧 `read_at`。迟到补录、重复重试、仅调周期和结案不重发。
+
+例如 V2 的提醒尚未读时 V3 已提交，后台在已读后才分析 V3，仍合并在原轮次。已读后又提交 V4，才产生新的未读提醒。重试旧通知的已读请求不会改变新提醒、首次已读位置、答案卡进度、审核决定或责任归属。合格责任人因没有可用依据而受阻时仍有提醒资格。无法确认派生结果的工作保留重试；通知故障不回滚已经提交的来源发布、日期更正或答案卡批准。
+
+离线测试不执行 V50 迁移，也不证明 PostgreSQL 第四来源外键、提交一致性触发器、可见性 SQL、锁序或多实例派生行为。开发、部署和真实环境验证状态必须以本次变更 `verification.md` 中实际执行的命令和结果为准。

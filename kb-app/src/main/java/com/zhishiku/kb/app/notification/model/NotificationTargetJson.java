@@ -29,6 +29,12 @@ public final class NotificationTargetJson {
                 identity(output, "updateId", target.updateId());
             } else if (NotificationTarget.KNOWLEDGE_DIGEST.equals(target.kind())) {
                 identity(output, "digestId", target.digestId());
+            } else if (NotificationTarget.ANSWER_CARD_IMPACT.equals(target.kind())) {
+                output.writeStringField("taskId", Long.toString(target.impactTaskId()));
+            } else if (NotificationTarget.ANSWER_CARD_MANAGEMENT.equals(target.kind())) {
+                output.writeStringField("spaceId", Long.toString(target.impactSpaceId()));
+            } else if (NotificationTarget.ANSWER_CARD_IMPACT_LIST.equals(target.kind())) {
+                // 汇总通知只携带固定目标种类。
             } else {
                 output.writeNumberField("documentId", target.documentId());
                 output.writeNumberField("versionId", target.versionId());
@@ -62,6 +68,9 @@ public final class NotificationTargetJson {
                     case NotificationTarget.KNOWLEDGE_GAP -> Set.of("kind", "gapId");
                     case NotificationTarget.KNOWLEDGE_UPDATE -> Set.of("kind", "updateId");
                     case NotificationTarget.KNOWLEDGE_DIGEST -> Set.of("kind", "digestId");
+                    case NotificationTarget.ANSWER_CARD_IMPACT -> Set.of("kind", "taskId");
+                    case NotificationTarget.ANSWER_CARD_MANAGEMENT -> Set.of("kind", "spaceId");
+                    case NotificationTarget.ANSWER_CARD_IMPACT_LIST -> Set.of("kind");
                     default -> Set.of("kind", "documentId", "versionId", "reviewId", "commentId");
                 };
                 if (node.size() != allowed.size()) {
@@ -81,6 +90,15 @@ public final class NotificationTargetJson {
                 }
                 if (NotificationTarget.KNOWLEDGE_DIGEST.equals(kind)) {
                     return NotificationTarget.knowledgeDigest(identity(node, "digestId", input));
+                }
+                if (NotificationTarget.ANSWER_CARD_IMPACT.equals(kind)) {
+                    return NotificationTarget.answerCardImpact(decimal(node, "taskId", input));
+                }
+                if (NotificationTarget.ANSWER_CARD_MANAGEMENT.equals(kind)) {
+                    return NotificationTarget.answerCardManagement(decimal(node, "spaceId", input));
+                }
+                if (NotificationTarget.ANSWER_CARD_IMPACT_LIST.equals(kind)) {
+                    return NotificationTarget.answerCardImpactList();
                 }
                 return new NotificationTarget(kind, integer(node, "documentId", input), integer(node, "versionId", input),
                         identity(node, "reviewId", input), identity(node, "commentId", input));
@@ -107,6 +125,18 @@ public final class NotificationTargetJson {
                 throw invalid(parser);
             }
             return value.longValue();
+        }
+
+        private static long decimal(JsonNode node, String name, JsonParser parser) throws JsonMappingException {
+            String value = text(node, name, parser);
+            if (!value.matches("[1-9][0-9]{0,18}")) {
+                throw invalid(parser);
+            }
+            try {
+                return Long.parseLong(value);
+            } catch (NumberFormatException failure) {
+                throw invalid(parser);
+            }
         }
 
         private static UUID identity(JsonNode node, String name, JsonParser parser) throws JsonMappingException {

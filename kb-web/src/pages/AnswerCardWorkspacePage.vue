@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue';
-import { RouterLink, useRoute } from 'vue-router';
+import { RouterLink, useRoute, useRouter } from 'vue-router';
+import { locationState } from '../routing/locationState';
 import { ElButton, ElInput } from 'element-plus';
 import { useSession } from '../SessionProvider';
 import { perm, useAdminAccess } from '../admin/access';
@@ -11,20 +12,39 @@ import CardRevision from '../answerCards/CardRevision.vue';
 import ContentEditor from '../answerCards/ContentEditor.vue';
 import CommandNotice from '../answerCards/CommandNotice.vue';
 import { cardApi, cardText } from '../answerCards/api';
+import { impactApi } from '../answerCards/impactApi';
+import { impactLabels } from '../answerCards/impactProtocol';
 import { type CommandOutcome } from '../answerCards/commands';
 import { useCardCommands } from '../answerCards/useCardCommands';
 import { CardError } from '../answerCards/protocol';
 import { availabilityLabel, stewardLabel } from '../answerCards/labels';
 import { useCardResource } from '../answerCards/useCardResource';
 import type { Content, Intent, Operation } from '../answerCards/types';
-const route = useRoute(), auth = useSession(), access = useAdminAccess();
+const route = useRoute(), router = useRouter(), auth = useSession(), access = useAdminAccess();
 const id = computed(() => String(route.params.cardId ?? '')), key = computed(() => `card:${id.value}`), commands = useCardCommands();
 const pending = computed(() => commands.value.entries.get(key.value)), notice = ref(''), editing = ref(false), reason = ref('');
 const allowed = computed(() => access.has(perm.answerCardWrite) || access.has(perm.answerCardReview));
 const resource = useCardResource(() => allowed.value ? `${id.value}:${access.permissionFactsKey ?? ''}` : null, signal => cardApi.workspace(auth.session, id.value, signal), denied);
+const impactId = computed(() => {
+  const state = locationState(router);
+  return state.impactCardId === id.value && state.impactEpoch === auth.state.epoch && typeof state.impactTaskId === 'string' ? state.impactTaskId : null;
+});
+// 从待办进入时只绑定两个标识。工作区重读（含决定核对成功）后另行核对该待办，绝不推断结案。
+const impact = useCardResource(() => resource.data.value && impactId.value ? `${id.value}:${impactId.value}` : null,
+  async signal => {
+    const value = await impactApi.task(auth.session, impactId.value!, signal);
+    if (value.cardId !== id.value || value.spaceId !== resource.data.value?.spaceId) throw new CardError(503);
+    return value;
+  });
+const staleDraft = computed(() => {
+  const draft = resource.data.value?.draft;
+  return impact.data.value?.reviewSourceChanged === true
+    || draft?.availability === 'SOURCE_CHANGED' || !!draft?.sources.some(source =>
+    source.currentVersionId !== source.versionId || source.currentApplicabilityVersion !== source.applicabilityVersion);
+});
 const historyView = ref<'revisions' | 'reviews'>('revisions'), historyOpen = ref(false), cursor = ref<string | null>(null);
 const history = useCardResource(() => allowed.value && resource.data.value && historyOpen.value ? `${id.value}:${historyView.value}:${cursor.value ?? ''}` : null,
-  signal => cardApi.history(auth.session, id.value, { view: historyView.value, cursor: cursor.value }, signal), denied);
+  signal => cardApi.history(auth.session, id.value, { view: historyView.value, cursor: cursor.value }, signal), contentDenied);
 const locked = computed(() => !!pending.value || resource.loading.value);
 let live = true, generation = 0;
 function denied() { editing.value = false; reason.value = ''; historyOpen.value = false; commands.value.abandon(key.value); access.check(true); }
@@ -57,7 +77,7 @@ async function finish(outcome: CommandOutcome, at: number, target: string) {
 }
 async function send(operation: Operation, content?: Content) {
   const card = resource.data.value;
-  if (!card || locked.value) return;
+  if (!card || locked.value || staleDraft.value && (operation === 'ANSWER_CARD_APPROVE' || operation === 'ANSWER_CARD_SUBMIT')) return;
   const target = id.value, at = generation;
   try {
     const payload: Record<string, unknown> = { spaceId: card.spaceId, expectedCardVersion: card.cardVersion };
@@ -90,19 +110,22 @@ function contentDenied() { resource.clear(); history.clear(); denied(); notice.v
   <p v-if="notice" role="status">{{ notice }}</p><Feedback :loading="resource.loading.value" :error="resource.error.value" />
   <template v-if="resource.data.value">
     <section class="panel"><h2>当前状态</h2>
+      <Feedback :loading="impact.loading.value" :error="impact.error.value" />
+      <p v-if="impact.data.value"><RouterLink :to="`/answer-cards/impacts/${impact.data.value.taskId}`">原待办 {{ impact.data.value.taskId }}</RouterLink> · 变更复核：{{ impactLabels[impact.data.value.status] }}</p>
       <p>内容审核：{{ resource.data.value.review ? '正在审核精确修订' : resource.data.value.draft ? '有待处理草稿' : '已有批准发布记录' }}</p>
       <p>发布版展示：{{ resource.data.value.published ? availabilityLabel[resource.data.value.published.availability] : '没有当前可访问的发布版' }}</p>
       <p>{{ stewardLabel[resource.data.value.stewardship.state] }}；到期日 {{ resource.data.value.stewardship.dueDate ?? '尚未指定' }}</p>
       <p>来源变化需要保存新稿并重新审核；周期确认不能解除此类暂停，也不能延长有效期。</p>
       <ElButton v-if="resource.data.value.capabilities.canEdit" :disabled="locked" @click="editing = !editing">{{ editing ? '关闭草稿编辑' : '编辑新草稿' }}</ElButton>
-      <ElButton v-if="resource.data.value.capabilities.canSubmit" :disabled="locked" @click="send('ANSWER_CARD_SUBMIT')">送审此草稿</ElButton>
+      <ElButton v-if="resource.data.value.capabilities.canSubmit" :disabled="locked || staleDraft" @click="send('ANSWER_CARD_SUBMIT')">送审此草稿</ElButton>
       <ElButton v-if="resource.data.value.capabilities.canConfirm" :disabled="locked" @click="send('ANSWER_CARD_CONFIRM')">确认当前发布版仍准确</ElButton>
     </section>
     <ContentEditor v-if="editing && resource.data.value.capabilities.canEdit" :initial="resource.data.value.draft ?? resource.data.value.published" :space-id="resource.data.value.spaceId" :locked="locked" @save="send('ANSWER_CARD_SAVE', $event)" @denied="contentDenied" />
     <section v-if="resource.data.value.review" class="panel"><h2>审核轮次 {{ resource.data.value.review.roundNo }}</h2>
       <p>固定修订ID {{ resource.data.value.review.revisionId }}；轮次ID {{ resource.data.value.review.reviewId }}。审核中草稿冻结。</p>
       <p v-if="!resource.data.value.capabilities.canReview">当前不能自行审批。分支所有贡献者及本轮送审者均不得批准或驳回。</p>
-      <template v-if="resource.data.value.capabilities.canReview"><ElButton :disabled="locked" @click="send('ANSWER_CARD_APPROVE')">批准此轮并发布</ElButton>
+      <p v-if="staleDraft" role="alert">待审依据已变化，当前轮次不能批准。请按权限驳回或撤回后重新核对。</p>
+      <template v-if="resource.data.value.capabilities.canReview"><ElButton :disabled="locked || staleDraft" @click="send('ANSWER_CARD_APPROVE')">批准此轮并发布</ElButton>
         <label>驳回原因<ElInput v-model="reason" type="textarea" :disabled="locked" aria-label="驳回原因" /></label><ElButton :disabled="locked" @click="send('ANSWER_CARD_REJECT')">驳回此轮</ElButton></template>
       <ElButton v-if="resource.data.value.capabilities.canWithdraw" :disabled="locked" @click="send('ANSWER_CARD_WITHDRAW')">撤回本人送审</ElButton>
     </section>

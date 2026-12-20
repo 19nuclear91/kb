@@ -147,13 +147,18 @@ public class UserNotificationService {
     }
 
     private List<String> readableTypes(NotificationContract contract) {
-        return registry.readableTypes().stream().filter(value -> {
-            var type = NotificationType.valueOf(value);
-            return switch (contract) {
-                case LEGACY -> !type.knowledgeGap() && !type.knowledgeSubscription();
-                case KNOWLEDGE_GAPS_V1 -> !type.knowledgeSubscription();
-                case KNOWLEDGE_SUBSCRIPTIONS_V1 -> true;
-            };
+        // 新类型必须显式选择支持它的客户端契约，防止默认进入旧客户端列表和计数。
+        return registry.readableTypes().stream().filter(value -> switch (NotificationType.valueOf(value)) {
+            case REVIEW_SUBMITTED, REVIEW_APPROVED, REVIEW_REJECTED, COMMENT_REPLIED -> true;
+            case GAP_CREATED, GAP_RETURNED, GAP_ASSIGNED, GAP_SOLUTION_SUBMITTED, GAP_SOLUTION_REJECTED,
+                    GAP_RESOLVED, GAP_WITHDRAWN, GAP_CLOSED -> contract == NotificationContract.KNOWLEDGE_GAPS_V1
+                    || contract == NotificationContract.KNOWLEDGE_SUBSCRIPTIONS_V1
+                    || contract == NotificationContract.DOCUMENT_CHANGE_IMPACT_V1;
+            case SUBSCRIBED_VERSION_PUBLISHED, KNOWLEDGE_WEEKLY_DIGEST ->
+                    contract == NotificationContract.KNOWLEDGE_SUBSCRIPTIONS_V1
+                            || contract == NotificationContract.DOCUMENT_CHANGE_IMPACT_V1;
+            case ANSWER_CARD_IMPACT_REVIEW, ANSWER_CARD_IMPACT_REASSIGN, ANSWER_CARD_IMPACT_SUMMARY ->
+                    contract == NotificationContract.DOCUMENT_CHANGE_IMPACT_V1;
         }).toList();
     }
 

@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { ApiError } from '../api';
 import { Session } from '../session';
 import { storage } from '../test/fixtures';
-import { markRead, notificationHeaders, notificationPage, notificationPaths, notificationTarget, unreadCount } from './api';
+import { markRead, notificationHeaders, notificationLabels, notificationPage, notificationPaths, notificationTarget, unreadCount } from './api';
 
 const uuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', review = '11111111-2222-3333-4444-555555555555';
 const target = { kind: 'DOCUMENT_VERSION_REVIEW', documentId: '9007199254740993', versionId: '9007199254740995', reviewId: review, commentId: null };
@@ -21,7 +21,7 @@ it('大整数 ID 经真实 Session 解码保持精确，请求不缓存且不带
     versionId: '9223372036854775807', reviewId: review, commentId: null });
   expect(result.items[0]).not.toHaveProperty('prompt');
   expect(transport).toHaveBeenCalledWith('/api/notifications?limit=20', expect.objectContaining({ cache: 'no-store', credentials: 'omit' }));
-  expect(new Headers(transport.mock.calls[0][1]?.headers).get('X-Kb-Notification-Contract')).toBe('KNOWLEDGE_SUBSCRIPTIONS_V1');
+  expect(new Headers(transport.mock.calls[0][1]?.headers).get('X-Kb-Notification-Contract')).toBe('DOCUMENT_CHANGE_IMPACT_V1');
 });
 
 it('问题目标精确两字段，八类类型严格匹配，列表与计数统一能力头', async () => {
@@ -41,6 +41,29 @@ it('问题目标精确两字段，八类类型严格匹配，列表与计数统�
   expect(counter.json).toHaveBeenCalledWith('/api/notifications/unread-count', { signal, headers: notificationHeaders });
   for (const bad of [item({ type: 'REVIEW_APPROVED', target: gap }), item({ type: 'GAP_ASSIGNED' }), item({ type: 'GAP_UNKNOWN', target: gap })])
     await expect(notificationPage(fake(page({ items: [bad] })), null, signal)).rejects.toMatchObject({ status: 503 });
+});
+
+it('答案卡复核通知严格按类型映射最小目标与固定本地提示，契约混合列表整页解析', async () => {
+  const cases = [
+    ['ANSWER_CARD_IMPACT_REVIEW', { kind: 'ANSWER_CARD_IMPACT', taskId: '9223372036854775807' }, '你负责的标准答案需要复核'],
+    ['ANSWER_CARD_IMPACT_REASSIGN', { kind: 'ANSWER_CARD_MANAGEMENT', spaceId: '9007199254740993' }, '有标准答案需要重新指定责任人'],
+    ['ANSWER_CARD_IMPACT_SUMMARY', { kind: 'ANSWER_CARD_IMPACT_LIST' }, '你负责的标准答案有历史变更待复核'],
+  ] as const;
+  for (const [type, target, label] of cases) {
+    expect(notificationTarget(target)).toEqual(target);
+    const parsed = await notificationPage(fake(page({ items: [item({ type, target })] })), null, signal);
+    expect(notificationLabels[parsed.items[0]!.type]).toBe(label);
+    expect(parsed.items[0]!.target).toEqual(target);
+  }
+  for (const target of [{ kind: 'ANSWER_CARD_IMPACT', taskId: 7 }, { kind: 'ANSWER_CARD_IMPACT', taskId: '01' },
+    { kind: 'ANSWER_CARD_IMPACT', taskId: '9223372036854775808' }, { kind: 'ANSWER_CARD_IMPACT', taskId: '1', returnUrl: '/evil' },
+    { kind: 'ANSWER_CARD_MANAGEMENT', spaceId: '1', documentId: '2' }, { kind: 'ANSWER_CARD_IMPACT_LIST', userId: '1' }]) {
+    expect(() => notificationTarget(target)).toThrow(ApiError);
+  }
+  for (const bad of [item({ type: 'ANSWER_CARD_IMPACT_REVIEW', target: { kind: 'ANSWER_CARD_MANAGEMENT', spaceId: '1' } }),
+    item({ type: 'ANSWER_CARD_IMPACT_SUMMARY', target: { kind: 'ANSWER_CARD_IMPACT_LIST', returnUrl: '/evil' } })]) {
+    await expect(notificationPage(fake(page({ items: [bad] })), null, signal)).rejects.toMatchObject({ status: 503 });
+  }
 });
 
 it('能力头请求失败或契约游标被拒绝不去头降级、丢弃未知类型或返回假零', async () => {

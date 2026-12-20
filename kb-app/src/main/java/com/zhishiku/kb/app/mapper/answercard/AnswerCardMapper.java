@@ -3,6 +3,7 @@ package com.zhishiku.kb.app.mapper.answercard;
 import com.zhishiku.kb.app.domain.answercard.AnswerCard;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardBranch;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardConfirmation;
+import com.zhishiku.kb.app.domain.answercard.AnswerCardImpactAction;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardRevision;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardReview;
 import com.zhishiku.kb.app.domain.answercard.AnswerCardSource;
@@ -39,6 +40,7 @@ public interface AnswerCardMapper {
     List<AnswerCardSourceLocation> sourceLocations(List<Long> documentIds);
     Long shareTree(long spaceId);
     Long shareDocument(long documentId);
+    List<Long> currentVersionIds(List<Long> documentIds);
     Long shareVersion(long versionId);
     long nextRevisionNo(long cardId);
     long nextBranchNo(long cardId);
@@ -51,6 +53,40 @@ public interface AnswerCardMapper {
     int insertStewardship(AnswerCardStewardship stewardship);
     int updateStewardship(AnswerCardStewardship stewardship);
     int insertConfirmation(AnswerCardConfirmation confirmation);
+    long impactCut();
+    List<AnswerCardImpactAction> impactActions(long cardId);
+    int insertImpactAction(AnswerCardImpactAction action);
+    Long impactActionId(
+            @Param("cardId")
+            long cardId,
+            @Param("cardVersion")
+            long cardVersion
+    );
+    int recordImpactActionHistory(long actionId);
+    int advanceImpactTenure(
+            @Param("cardId")
+            long cardId,
+            @Param("baseRevisionId")
+            Long baseRevisionId,
+            @Param("tenure")
+            long tenure
+    );
+    int completeImpactTask(
+            @Param("cardId")
+            long cardId,
+            @Param("baseRevisionId")
+            long baseRevisionId,
+            @Param("revisionId")
+            long revisionId,
+            @Param("reviewId")
+            long reviewId,
+            @Param("responsibleId")
+            long responsibleId,
+            @Param("upperCut")
+            long upperCut,
+            @Param("completedAt")
+            OffsetDateTime completedAt
+    );
 
     int contribute(
             @Param("branchId")

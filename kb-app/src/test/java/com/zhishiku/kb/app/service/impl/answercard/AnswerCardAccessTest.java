@@ -56,6 +56,21 @@ class AnswerCardAccessTest {
     }
 
     @Test
+    void globalImpactInitializationRequiresReportsPermissionEvenForSpaceManagers() {
+        when(roles.findUserPermissions(1)).thenReturn(List.of(Permission.SPACE_MANAGE_ALL.code()));
+
+        assertThatThrownBy(() -> access.requireFunction(access.current(1), Permission.OPERATIONS_REPORTS_READ))
+                .isInstanceOfSatisfying(AnswerCardFailure.class, failure -> assertThat(failure.status()).isEqualTo(403));
+
+        when(roles.findUserPermissions(1)).thenReturn(List.of(Permission.OPERATIONS_REPORTS_READ.code()));
+        access.requireFunction(access.current(1), Permission.OPERATIONS_REPORTS_READ);
+
+        when(roles.findUserPermissions(1)).thenReturn(List.of());
+        assertThatThrownBy(() -> access.requireFunction(access.current(1), Permission.OPERATIONS_REPORTS_READ))
+                .isInstanceOfSatisfying(AnswerCardFailure.class, failure -> assertThat(failure.status()).isEqualTo(403));
+    }
+
+    @Test
     void documentExceptionNeverGrantsCardSpaceAndManagerDoesNotReadSources() {
         assertThatThrownBy(() -> access.requireWriter(access.current(1), 10)).isInstanceOfSatisfying(AnswerCardFailure.class,
                 failure -> assertThat(failure.status()).isEqualTo(404));

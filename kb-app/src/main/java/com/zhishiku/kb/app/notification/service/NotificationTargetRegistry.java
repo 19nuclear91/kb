@@ -41,7 +41,8 @@ public class NotificationTargetRegistry {
     public Optional<NotificationTarget> resolve(NotificationRow row) {
         var type = NotificationType.valueOf(row.type());
         if (type.knowledgeSubscription() != (row.knowledge() != null)
-                || type.knowledgeGap() != (row.gap() != null)) {
+                || type.knowledgeGap() != (row.gap() != null)
+                || type.answerCardImpact() != (row.impact() != null)) {
             return Optional.empty();
         }
         var resolver = resolvers.get(type);

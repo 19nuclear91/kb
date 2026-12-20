@@ -91,6 +91,24 @@ it('已读结果不确定时提示待核对，只显式重试同一通知；不�
   expect(screen.getAllByText('有版本等待你审核')).toHaveLength(1);
 });
 
+it('同一待办的新提醒使用新通知身份，旧已读回执只更新原行', async () => {
+  const impact = (n: number) => ({ ...item(n, 'ANSWER_CARD_IMPACT_REVIEW'),
+    target: { kind: 'ANSWER_CARD_IMPACT', taskId: '9007199254740993' } });
+  routes(() => page([impact(1), impact(2)]), path => ({
+    notificationId: path.includes(id(1)) ? id(1) : id(2), readAt: '2026-10-25T01:00:00Z',
+  }));
+  show();
+  await screen.findAllByText('你负责的标准答案需要复核');
+  const [oldNotice] = screen.getAllByRole('listitem');
+  await fireEvent.click(within(oldNotice!).getByRole('button', { name: '标记已读' }));
+  await waitFor(() => expect(within(oldNotice!).queryByRole('button', { name: '标记已读' })).toBeNull());
+
+  const writes = puts();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]![0]).toBe(`/api/notifications/${id(1)}/read`);
+  expect(within(screen.getAllByRole('listitem')[1]!).getByRole('button', { name: '标记已读' })).toBeTruthy();
+});
+
 it('目标固定原版本与轮次：轮次变化提示核对，当前版本不同也不改指，撤权清理', async () => {
   routes(() => page([item(1)])); show(); await fireEvent.click(await screen.findByRole('button', { name: '打开目标' }));
   await screen.findByText('固定版本 21 审核面板'); const panel = h.panels.at(-1)!;

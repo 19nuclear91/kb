@@ -7,6 +7,7 @@ import com.zhishiku.kb.app.notification.model.ClaimedEvent;
 import com.zhishiku.kb.app.notification.model.NotificationBacklog;
 import com.zhishiku.kb.app.notification.model.NotificationRow;
 import com.zhishiku.kb.app.notification.model.NotificationViews;
+import com.zhishiku.kb.app.notification.model.ImpactNotificationFact;
 import com.zhishiku.kb.app.support.MapperRowStub;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.builder.xml.XMLMapperEntityResolver;
@@ -42,7 +43,8 @@ class NotificationMappingTest {
         configuration.getTypeHandlerRegistry().register(UUID.class, UuidTypeHandler.class);
         for (String resource : List.of("/mapper/AuthorizationRules.xml", "/mapper/DocumentMapper.xml", "/mapper/DocumentReviewEligibilityMapper.xml",
                 "/mapper/DocumentCommentMapper.xml", "/mapper/KnowledgeGapMapper.xml", "/mapper/UserNotificationMapper.xml",
-                "/mapper/NotificationDerivationMapper.xml", "/mapper/subscription/KnowledgeQueryMapper.xml")) {
+                "/mapper/NotificationDerivationMapper.xml", "/mapper/subscription/KnowledgeQueryMapper.xml",
+                "/mapper/answercard/AnswerCardQueryMapper.xml", "/mapper/answercard/AnswerCardImpactQueryMapper.xml")) {
             parse(configuration, resource);
         }
     }
@@ -132,7 +134,8 @@ class NotificationMappingTest {
         var probe = new XPathParser("<sql id=\"pendingReviewer\">#{pendingReviewerProbe} = 1</sql>").evalNode("/sql");
         assertThat(probed.getSqlFragments().replace(PENDING_REVIEWER, probe)).as(PENDING_REVIEWER).isNotNull();
         for (String resource : List.of("/mapper/AuthorizationRules.xml", "/mapper/DocumentMapper.xml", "/mapper/DocumentReviewQueryMapper.xml",
-                "/mapper/DocumentCommentMapper.xml", "/mapper/KnowledgeGapMapper.xml", "/mapper/UserNotificationMapper.xml", "/mapper/subscription/KnowledgeQueryMapper.xml")) {
+                "/mapper/DocumentCommentMapper.xml", "/mapper/KnowledgeGapMapper.xml", "/mapper/UserNotificationMapper.xml", "/mapper/subscription/KnowledgeQueryMapper.xml",
+                "/mapper/answercard/AnswerCardQueryMapper.xml", "/mapper/answercard/AnswerCardImpactQueryMapper.xml")) {
             parse(probed, resource);
         }
         var workbench = probed.getMappedStatement("com.zhishiku.kb.app.document.mapper.DocumentReviewQueryMapper.pending")
@@ -198,6 +201,8 @@ class NotificationMappingTest {
         assertThat(probed.getSqlFragments().replace(evidence,
                 new XPathParser("<sql id=\"commentTargetEvidence\">#{evidenceProbe} = 1</sql>").evalNode("/sql"))).isNotNull();
         parse(probed, "/mapper/subscription/KnowledgeQueryMapper.xml");
+        parse(probed, "/mapper/answercard/AnswerCardQueryMapper.xml");
+        parse(probed, "/mapper/answercard/AnswerCardImpactQueryMapper.xml");
         parse(probed, "/mapper/UserNotificationMapper.xml");
         for (String id : List.of(USER + ".list", USER + ".countUnread")) {
             var parameters = id.endsWith("list") ? listParameters(List.of("1:7")) : countParameters(List.of("1:7"));
@@ -209,14 +214,16 @@ class NotificationMappingTest {
     @Test
     void notificationSqlIncludesOnlyTheRuleFragmentsSourceModulesPublish() throws Exception {
         // 通知只以 include 复用源模块公开的授权片段；引用其他片段等同于直接读取源模块的表。
-        Set<String> allowed = Set.of("facts", "visible", "documentFacts", "gapFacts", "emptyKnowledge", "knowledgeFacts",
+        Set<String> allowed = Set.of("facts", "visible", "documentFacts", "gapFacts", "emptyKnowledge", "knowledgeFacts", "emptyImpact", "impactFacts",
+                "com.zhishiku.kb.app.mapper.answercard.AnswerCardImpactQueryMapper.currentBlocker",
                 "com.zhishiku.kb.app.mapper.subscription.KnowledgeQueryMapper.notificationVisible",
                 "com.zhishiku.kb.app.knowledgegap.mapper.KnowledgeGapMapper.visible",
                 "com.zhishiku.kb.app.knowledgegap.mapper.KnowledgeGapMapper.notificationWorkCurrent",
                 "com.zhishiku.kb.app.document.mapper.DocumentMapper.documentAccessPredicate",
                 "com.zhishiku.kb.app.document.mapper.DocumentMapper.versionInteractivePredicate",
                 "com.zhishiku.kb.app.document.mapper.DocumentMapper.currentViewGrant",
-                "com.zhishiku.kb.app.document.mapper.DocumentMapper.commentTargetEvidence",
+                 "com.zhishiku.kb.app.document.mapper.DocumentMapper.commentTargetEvidence",
+                 "com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys",
                 PENDING_REVIEWER,
                 "com.zhishiku.kb.app.comment.mapper.DocumentCommentMapper.liveReply");
         var all = new TreeSet<String>();
@@ -231,7 +238,8 @@ class NotificationMappingTest {
             }
         }
         // 确认确实解析到了 include，避免空集合使白名单断言恒真。
-        assertThat(all).contains(PENDING_REVIEWER, "com.zhishiku.kb.app.comment.mapper.DocumentCommentMapper.liveReply");
+        assertThat(all).contains(PENDING_REVIEWER, "com.zhishiku.kb.app.comment.mapper.DocumentCommentMapper.liveReply",
+                "impactFacts", "emptyImpact");
     }
 
     @Test
@@ -275,9 +283,58 @@ class NotificationMappingTest {
                 "gap_reporter_user_id", "gap_assignee_user_id", "gap_assignment_epoch", "gap_event_assignment_epoch",
                 "gap_queue_event_id", "gap_pending_solution_id", "gap_event_solution_id", "gap_event_result_version",
                 "gap_visible", "gap_work_current", "knowledge_delivery_id", "knowledge_user_id", "knowledge_kind",
-                "knowledge_status", "knowledge_update_id", "knowledge_week_start", "knowledge_visible")) {
+                "knowledge_status", "knowledge_update_id", "knowledge_week_start", "knowledge_visible",
+                "impact_delivery_id", "impact_kind", "impact_task_id", "impact_space_id", "impact_recipient_user_id",
+                "impact_epoch", "impact_signal", "impact_notified", "impact_visible")) {
             row.put(column, null);
         }
+    }
+
+    @Test
+    void impactNotificationRowMapsItsCurrentVisibilityAndMembershipFacts() throws Exception {
+        UUID delivery = UUID.randomUUID();
+        var row = new LinkedHashMap<String, Object>();
+        row.put("id", 51L);
+        row.put("notification_id", UUID.randomUUID());
+        row.put("recipient_user_id", 7L);
+        row.put("type", "ANSWER_CARD_IMPACT_REVIEW");
+        row.put("created_at", Instant.EPOCH);
+        row.put("read_at", null);
+        row.put("document_id", null);
+        row.put("version_id", null);
+        row.put("review_id", null);
+        row.put("round_no", null);
+        row.put("live", false);
+        row.put("cleared", false);
+        row.put("viewable", false);
+        row.put("actionable", false);
+        row.put("round_state", null);
+        row.put("round_submitted_by", null);
+        row.put("round_in_space", false);
+        row.put("uploader_user_id", null);
+        row.put("publication_policy", null);
+        row.put("publication_evidence", null);
+        row.put("comment_id", null);
+        row.put("discussable", false);
+        row.put("reply_readable", false);
+        emptyGapFacts(row);
+        row.put("impact_delivery_id", delivery);
+        row.put("impact_kind", "REVIEW");
+        row.put("impact_task_id", 9007199254740993L);
+        row.put("impact_space_id", 3L);
+        row.put("impact_recipient_user_id", 7L);
+        row.put("impact_epoch", 4L);
+        row.put("impact_signal", 8L);
+        row.put("impact_notified", true);
+        row.put("impact_visible", true);
+
+        var mapped = MapperRowStub.readOne(configuration, USER + ".list", listParameters(List.of("1:7")), row,
+                NotificationRow.class);
+
+        assertThat(mapped.impact()).isEqualTo(new ImpactNotificationFact(delivery, "REVIEW", 9007199254740993L,
+                3L, 7L, 4L, 8L, true, true));
+        assertThat(mapped.knowledge()).isNull();
+        assertThat(mapped.gap()).isNull();
     }
 
     private static void parse(Configuration target, String resource) throws Exception {

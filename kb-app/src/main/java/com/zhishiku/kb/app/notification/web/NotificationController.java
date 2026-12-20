@@ -43,8 +43,8 @@ public class NotificationController {
     @Parameters({
             @Parameter(name = "limit", in = ParameterIn.QUERY, description = "每页1至100条，默认20"),
             @Parameter(name = "cursor", in = ParameterIn.QUERY, description = "可选绑定本人与合同的下一页游标"),
-            @Parameter(name = "X-Kb-Notification-Contract", in = ParameterIn.HEADER,
-                    description = "缺省原四类，KNOWLEDGE_GAPS_V1增加问题，KNOWLEDGE_SUBSCRIPTIONS_V1再增加订阅与周报")
+            @Parameter(name = "X-Kb-Notification-Contract", in = ParameterIn.HEADER, required = false,
+                    description = "缺省原四类，KNOWLEDGE_GAPS_V1增加问题，KNOWLEDGE_SUBSCRIPTIONS_V1增加订阅，DOCUMENT_CHANGE_IMPACT_V1再增加答案卡复核")
     })
     @ApiResponse(responseCode = "200", description = "R包装的本人当前可见通知页", useReturnTypeSchema = true)
     public R<NotificationViews.Page> list(
@@ -59,8 +59,8 @@ public class NotificationController {
 
     @GetMapping("/api/notifications/unread-count")
     @Operation(summary = "本人当前可见未读数", description = "无参数；精确十进制字符串，不等于审核待办数")
-    @Parameter(name = "X-Kb-Notification-Contract", in = ParameterIn.HEADER,
-            description = "缺省原四类，KNOWLEDGE_GAPS_V1或KNOWLEDGE_SUBSCRIPTIONS_V1；与列表必须一致")
+    @Parameter(name = "X-Kb-Notification-Contract", in = ParameterIn.HEADER, required = false,
+            description = "与列表一致：缺省原四类，KNOWLEDGE_GAPS_V1含问题，KNOWLEDGE_SUBSCRIPTIONS_V1再含订阅，DOCUMENT_CHANGE_IMPACT_V1再含答案卡复核")
     @ApiResponse(responseCode = "200", description = "R包装的本人当前可见未读数，每份周报最多一条", useReturnTypeSchema = true)
     public R<NotificationViews.UnreadCount> unreadCount(
                                                         @Parameter(hidden = true)

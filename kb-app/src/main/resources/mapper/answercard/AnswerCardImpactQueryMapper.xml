@@ -1,0 +1,325 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zhishiku.kb.app.mapper.answercard.AnswerCardImpactQueryMapper">
+    <sql id="impactActiveUser">u.enabled AND dept.enabled AND NOT u.must_change_password</sql>
+    <sql id="impactSpaceView">
+        EXISTS (SELECT 1 FROM kb_space s WHERE s.id=c.space_id AND NOT s.archived)
+        AND EXISTS (SELECT 1 FROM kb_space_acl ca WHERE ca.space_id=c.space_id AND ca.permission='view'
+            AND ca.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
+    </sql>
+    <sql id="impactWriter">
+        EXISTS (SELECT 1 FROM sys_user_role ur JOIN sys_role_permission rp ON rp.role_id=ur.role_id
+            WHERE ur.user_id=u.id AND rp.permission='answer:card:write')
+        AND EXISTS (SELECT 1 FROM kb_space_acl ca WHERE ca.space_id=c.space_id AND ca.permission='edit'
+            AND ca.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
+    </sql>
+    <sql id="impactReviewer">
+        EXISTS (SELECT 1 FROM sys_user_role ur JOIN sys_role_permission rp ON rp.role_id=ur.role_id
+            WHERE ur.user_id=u.id AND rp.permission='answer:card:review')
+        AND EXISTS (SELECT 1 FROM kb_space_acl ca WHERE ca.space_id=c.space_id AND ca.permission='review'
+            AND ca.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
+    </sql>
+    <sql id="impactRevisionReadable">
+        NOT EXISTS (SELECT 1 FROM kb_answer_card_source cs WHERE cs.revision_id=${revision} AND NOT EXISTS (
+            SELECT 1 FROM kb_document d JOIN kb_document_version v ON v.doc_id=d.id JOIN kb_space ss ON ss.id=d.space_id
+            WHERE d.id=cs.document_id AND v.id=cs.version_id AND NOT ss.archived AND d.status NOT IN ('deleted','archived')
+                AND d.security_level &lt;= u.clearance_level AND v.publication_evidence IN ('PUBLISHED','OBSERVED_CURRENT')
+                AND <include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.viewGrant"/>))
+    </sql>
+    <sql id="impactSourcesReadable">
+        <include refid="impactRevisionReadable"><property name="revision" value="r.id"/></include>
+        AND (t.completed_revision_id IS NULL OR
+            <include refid="impactRevisionReadable"><property name="revision" value="t.completed_revision_id"/></include>)
+        AND NOT EXISTS (SELECT 1 FROM kb_answer_card_source cs
+            JOIN kb_document current_document ON current_document.id=cs.document_id
+            LEFT JOIN LATERAL (SELECT ch.target_version_id FROM kb_answer_card_impact_change ch
+                WHERE ch.task_id=t.id AND ch.document_id=cs.document_id AND ch.kind='CLOSURE'
+                LIMIT 1) target ON TRUE
+            WHERE cs.revision_id=t.base_revision_id AND NOT EXISTS (
+                SELECT 1 FROM kb_document d JOIN kb_document_version v ON v.doc_id=d.id JOIN kb_space ss ON ss.id=d.space_id
+                WHERE d.id=cs.document_id AND v.id=CASE WHEN t.completed_at IS NOT NULL THEN target.target_version_id
+                    ELSE COALESCE(current_document.current_version_id,cs.version_id) END
+                    AND NOT ss.archived AND d.status NOT IN ('deleted','archived') AND d.security_level &lt;= u.clearance_level
+                    AND v.publication_evidence IN ('PUBLISHED','OBSERVED_CURRENT')
+                    AND <include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.viewGrant"/>))
+    </sql>
+    <!-- 只以当前发布版判断责任资格；单个查看者对草稿的权限不改变全局阻碍。 -->
+    <sql id="currentBlocker">
+        (SELECT CASE WHEN t.completed_at IS NOT NULL THEN NULL
+            WHEN space.archived THEN 'ARCHIVED'
+            WHEN NOT EXISTS (SELECT 1 FROM kb_answer_card_stewardship st
+                JOIN sys_user u ON u.id=st.responsible_user_id JOIN sys_dept dept ON dept.id=u.dept_id
+                WHERE st.card_id=t.card_id AND <include refid="com.zhishiku.kb.app.mapper.answercard.AnswerCardImpactQueryMapper.impactActiveUser"/>
+                    AND <include refid="com.zhishiku.kb.app.mapper.answercard.AnswerCardImpactQueryMapper.impactSpaceView"/>
+                    AND <include refid="com.zhishiku.kb.app.mapper.answercard.AnswerCardImpactQueryMapper.impactWriter"/>
+                    AND <include refid="com.zhishiku.kb.app.mapper.answercard.AnswerCardImpactQueryMapper.impactRevisionReadable"><property name="revision" value="t.base_revision_id"/></include>)
+                THEN 'NEEDS_REASSIGN'
+            WHEN EXISTS (SELECT 1 FROM kb_answer_card_branch branch
+                JOIN kb_answer_card_revision candidate ON candidate.id=branch.latest_revision_id
+                JOIN kb_answer_card_impact_action saved ON saved.revision_id=candidate.id AND saved.kind='DRAFT'
+                WHERE branch.id=c.active_branch_id AND saved.base_revision_id=t.base_revision_id
+                    AND EXISTS (SELECT 1 FROM kb_answer_card_impact_change ch WHERE ch.task_id=t.id
+                        AND (ch.kind='INITIALIZATION' OR ch.event_position&lt;=saved.source_cut))
+                    AND candidate.answer ~ '[^[:space:]]' AND candidate.applicability_text ~ '[^[:space:]]'
+                    AND EXISTS (SELECT 1 FROM kb_answer_card_source selected WHERE selected.revision_id=candidate.id)
+                    AND NOT EXISTS (SELECT 1 FROM kb_answer_card_source selected
+                        JOIN kb_document d ON d.id=selected.document_id
+                        JOIN kb_space source_space ON source_space.id=d.space_id
+                        JOIN kb_document_version v ON v.id=d.current_version_id AND v.doc_id=d.id
+                        LEFT JOIN kb_document_version_applicability dates ON dates.version_id=v.id AND dates.doc_id=d.id
+                        WHERE selected.revision_id=candidate.id AND v.publication_evidence IN ('PUBLISHED','OBSERVED_CURRENT')
+                            AND NOT source_space.archived AND d.status NOT IN ('deleted','archived')
+                            AND GREATEST((CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date,
+                                candidate.effective_from,dates.effective_from)
+                                &lt;=LEAST(DATE '2999-12-31',candidate.effective_until,dates.effective_until)))
+                THEN 'NO_SOURCE' END
+         FROM kb_answer_card_impact_task t JOIN kb_answer_card c ON c.id=t.card_id
+         JOIN kb_space space ON space.id=c.space_id WHERE t.id=${taskKey})
+    </sql>
+    <sql id="impactProgress">
+        CROSS JOIN LATERAL (SELECT <include refid="currentBlocker"><property name="taskKey" value="outer_task.id"/></include> AS blocker) live
+        LEFT JOIN LATERAL (
+            SELECT a.kind, ar.state AS review_state
+            FROM kb_answer_card_impact_action a
+            LEFT JOIN kb_answer_card_review ar ON ar.id=a.review_id
+            WHERE a.card_id=t.card_id AND a.base_revision_id=t.base_revision_id
+                AND a.kind IN ('DRAFT','IN_REVIEW','REJECTED','WITHDRAWN')
+                AND <include refid="impactRevisionReadable"><property name="revision" value="a.revision_id"/></include>
+                AND a.revision_id=(SELECT latest_revision_id FROM kb_answer_card_branch WHERE id=c.active_branch_id)
+                AND EXISTS (SELECT 1 FROM kb_answer_card_impact_action saved
+                    WHERE saved.kind='DRAFT' AND saved.revision_id=a.revision_id
+                    AND saved.base_revision_id=t.base_revision_id
+                AND EXISTS (SELECT 1 FROM kb_answer_card_source original
+                    WHERE original.revision_id=t.base_revision_id
+                        AND EXISTS (SELECT 1 FROM kb_answer_card_impact_change ch WHERE ch.task_id=t.id
+                            AND ch.document_id=original.document_id
+                            AND (ch.kind='INITIALIZATION' OR ch.event_position&lt;=saved.source_cut)) AND NOT EXISTS (
+                        SELECT 1 FROM kb_answer_card_source revised WHERE revised.revision_id=a.revision_id
+                            AND revised.document_id=original.document_id AND revised.version_id=original.version_id
+                            AND revised.applicability_version=original.applicability_version)))
+            ORDER BY a.card_version DESC LIMIT 1
+        ) progress ON TRUE
+    </sql>
+    <sql id="impactStatus">
+        CASE WHEN t.completed_at IS NOT NULL THEN 'COMPLETED'
+            WHEN live.blocker IS NOT NULL THEN 'BLOCKED'
+            WHEN progress.kind='IN_REVIEW' AND progress.review_state='IN_REVIEW' THEN 'IN_REVIEW'
+            WHEN progress.kind IS NOT NULL THEN 'EDITING'
+            ELSE 'PENDING' END
+    </sql>
+    <sql id="impactTaskFrom">
+        FROM kb_answer_card_impact_task t
+        JOIN kb_answer_card c ON c.id=t.card_id
+        JOIN kb_answer_card_revision r ON r.id=t.base_revision_id AND r.card_id=c.id
+        LEFT JOIN kb_answer_card_stewardship st ON st.card_id=c.id
+        CROSS JOIN sys_user u JOIN sys_dept dept ON dept.id=u.dept_id
+        CROSS JOIN LATERAL (SELECT t.id) outer_task
+        <include refid="impactProgress"/>
+    </sql>
+    <sql id="impactTaskProjection">
+        t.id AS task_id, c.id AS card_id, c.space_id, r.question,
+        (<include refid="impactStatus"/>) AS status, t.base_revision_id,
+        COALESCE(summary.change_count,0)::integer AS change_count,
+        summary.first_impact_at, summary.last_impact_at, COALESCE(summary.initialized,FALSE) AS initialized,
+        t.created_at, live.blocker, t.completed_revision_id,
+        completed_review.round_no AS completed_round_no, t.completed_at,
+        (t.completed_at IS NULL AND EXISTS (SELECT 1 FROM kb_answer_card_review frozen
+            WHERE frozen.card_id=c.id AND frozen.state='IN_REVIEW'
+                AND <include refid="impactRevisionReadable"><property name="revision" value="frozen.revision_id"/></include>
+                AND EXISTS (SELECT 1 FROM kb_answer_card_source bound JOIN kb_document d ON d.id=bound.document_id
+                    LEFT JOIN kb_document_version_applicability dates ON dates.version_id=bound.version_id
+                    WHERE bound.revision_id=frozen.revision_id AND (d.current_version_id IS DISTINCT FROM bound.version_id
+                        OR COALESCE(dates.applicability_version,0)&lt;&gt;bound.applicability_version)))) AS review_source_changed
+    </sql>
+    <sql id="impactTaskSummaryJoin">
+        LEFT JOIN LATERAL (
+            SELECT count(*) FILTER (WHERE ch.kind&lt;&gt;'CLOSURE') AS change_count,
+                min(ch.occurred_at) FILTER (WHERE ch.kind&lt;&gt;'CLOSURE') AS first_impact_at,
+                max(ch.occurred_at) FILTER (WHERE ch.kind&lt;&gt;'CLOSURE') AS last_impact_at,
+                bool_or(ch.kind='INITIALIZATION') AS initialized
+            FROM kb_answer_card_impact_change ch WHERE ch.task_id=t.id
+        ) summary ON TRUE
+        LEFT JOIN kb_answer_card_review completed_review ON completed_review.id=t.review_id
+    </sql>
+    <sql id="impactTaskAuthorization">
+        u.id=#{actor} AND <include refid="impactActiveUser"/> AND <include refid="impactSpaceView"/>
+        AND (<include refid="impactWriter"/> OR <include refid="impactReviewer"/>)
+        AND <include refid="impactSourcesReadable"/>
+    </sql>
+    <!-- 清单不投影个人身份或解决修订状态。仅在固定详情中按同次授权快照核对。 -->
+    <sql id="listOnly">
+        NULL::bigint AS responsible_id,NULL::text AS responsible_name,NULL::text AS completed_availability
+    </sql>
+    <select id="mine" resultType="com.zhishiku.kb.app.domain.dto.answercard.AnswerCardImpactRows$Task" useCache="false" timeout="5">
+        SELECT <include refid="impactTaskProjection"/>, <include refid="listOnly"/>, '' AS matched_change_types <include refid="impactTaskFrom"/>
+        <include refid="impactTaskSummaryJoin"/>
+        WHERE <include refid="impactTaskAuthorization"/>
+            AND <include refid="impactWriter"/>
+        <choose>
+            <when test="status == 'COMPLETED'">AND t.completed_at IS NOT NULL AND t.completed_by=u.id</when>
+            <otherwise>AND t.completed_at IS NULL AND st.responsible_user_id=u.id</otherwise>
+        </choose>
+        <if test="spaceId != null">AND c.space_id=#{spaceId}</if>
+        <if test="status != null">AND (<include refid="impactStatus"/>)=#{status}</if>
+        <if test="afterId != null">AND t.id &lt; #{afterId}</if>
+        ORDER BY t.id DESC LIMIT #{limit}
+    </select>
+    <select id="documents" resultType="com.zhishiku.kb.app.domain.dto.answercard.AnswerCardImpactRows$Task" useCache="false" timeout="5">
+        SELECT <include refid="impactTaskProjection"/>, <include refid="listOnly"/>,
+            (SELECT string_agg(DISTINCT ch.kind,',' ORDER BY ch.kind) FROM kb_answer_card_impact_change ch
+                WHERE ch.task_id=t.id AND ch.document_id=#{documentId} AND ch.target_version_id=#{versionId}
+                    AND ch.kind&lt;&gt;'CLOSURE') AS matched_change_types
+        <include refid="impactTaskFrom"/>
+        <include refid="impactTaskSummaryJoin"/>
+        WHERE <include refid="impactTaskAuthorization"/>
+            AND EXISTS (SELECT 1 FROM kb_answer_card_impact_change ch WHERE ch.task_id=t.id
+                AND ch.document_id=#{documentId} AND ch.target_version_id=#{versionId} AND ch.kind&lt;&gt;'CLOSURE')
+        <if test="status != null">AND (<include refid="impactStatus"/>)=#{status}</if>
+        <if test="afterId != null">AND t.id &lt; #{afterId}</if>
+        ORDER BY t.id DESC LIMIT #{limit}
+    </select>
+    <select id="task" resultType="com.zhishiku.kb.app.domain.dto.answercard.AnswerCardImpactRows$Task" useCache="false" timeout="5">
+        SELECT <include refid="impactTaskProjection"/>, person.id AS responsible_id,person.display_name AS responsible_name,
+            (SELECT CASE WHEN c.published_revision_id IS DISTINCT FROM r.id THEN 'HISTORICAL'
+                WHEN NOT (<include refid="com.zhishiku.kb.app.mapper.answercard.AnswerCardQueryMapper.freshSources"/>) THEN 'SOURCE_CHANGED'
+                WHEN r.effective_until&lt;day.today OR EXISTS (SELECT 1 FROM kb_answer_card_source s
+                    WHERE s.revision_id=r.id AND s.effective_until&lt;day.today) THEN 'EXPIRED'
+                WHEN r.effective_from&gt;day.today OR EXISTS (SELECT 1 FROM kb_answer_card_source s
+                    WHERE s.revision_id=r.id AND s.effective_from&gt;day.today) THEN 'NOT_YET_EFFECTIVE'
+                ELSE 'AVAILABLE' END
+             FROM kb_answer_card_revision r CROSS JOIN (SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date AS today) day
+             WHERE r.id=t.completed_revision_id AND r.card_id=c.id) AS completed_availability,
+            '' AS matched_change_types <include refid="impactTaskFrom"/>
+        <include refid="impactTaskSummaryJoin"/>
+        LEFT JOIN sys_user person ON person.id=COALESCE(t.completed_by,st.responsible_user_id)
+        WHERE t.id=#{taskId} AND <include refid="impactTaskAuthorization"/>
+    </select>
+    <select id="sources" resultType="com.zhishiku.kb.app.domain.dto.answercard.AnswerCardImpactRows$Source" useCache="false" timeout="5">
+        SELECT t.id AS task_id, cs.document_id, d.title, cs.version_id AS original_version_id,
+            original_version.version_no AS original_version_no,
+            COALESCE(target.target_version_id,cs.version_id) AS target_version_id,
+            COALESCE(target_version.version_no,original_version.version_no) AS target_version_no,
+            cs.applicability_version AS original_applicability_version,
+            COALESCE(target.applicability,cs.applicability_version) AS target_applicability_version,
+            COALESCE(aggregate.change_count,0)::integer AS change_count,
+            aggregate.first_impact_at, aggregate.last_impact_at, COALESCE(aggregate.initialized,FALSE) AS initialized,
+            COALESCE(aggregate.change_types,'') AS change_types,
+            cs.effective_from AS original_from,cs.until_kind AS original_until_kind,cs.effective_until AS original_until,
+            CASE WHEN correction.id IS NOT NULL THEN correction.before_effective_from ELSE actual.effective_from END AS target_from,
+            CASE WHEN correction.id IS NOT NULL THEN correction.before_until_kind
+                WHEN COALESCE(actual.applicability_version,0)=target.applicability THEN COALESCE(actual.until_kind,'UNDECLARED')
+                END AS target_until_kind,
+            CASE WHEN correction.id IS NOT NULL THEN correction.before_effective_until ELSE actual.effective_until END AS target_until
+        FROM kb_answer_card_impact_task t JOIN kb_answer_card c ON c.id=t.card_id
+        JOIN kb_answer_card_revision r ON r.id=t.base_revision_id AND r.card_id=c.id
+        JOIN kb_answer_card_source cs ON cs.revision_id=t.base_revision_id
+        JOIN kb_document d ON d.id=cs.document_id
+        JOIN kb_document_version original_version ON original_version.id=cs.version_id AND original_version.doc_id=cs.document_id
+        LEFT JOIN LATERAL (
+            SELECT COALESCE(d.current_version_id,cs.version_id) AS target_version_id,COALESCE(da.applicability_version,0) AS applicability
+            FROM (SELECT 1) seed LEFT JOIN kb_document_version_applicability da
+                ON da.version_id=COALESCE(d.current_version_id,cs.version_id) AND da.doc_id=d.id WHERE t.completed_at IS NULL
+            UNION ALL
+            SELECT ch.target_version_id,ch.applicability FROM kb_answer_card_impact_change ch
+            WHERE ch.task_id=t.id AND ch.document_id=cs.document_id AND ch.kind='CLOSURE'
+                AND t.completed_at IS NOT NULL
+        ) target ON TRUE
+        LEFT JOIN kb_document_version target_version ON target_version.id=target.target_version_id AND target_version.doc_id=cs.document_id
+        <!-- 结案后即使日期又改回，也按下一次更正的前值还原批准时的声明。禁止用后来值替代缺失的历史。 -->
+        LEFT JOIN kb_document_version_applicability actual ON actual.version_id=target.target_version_id AND actual.doc_id=cs.document_id
+        LEFT JOIN kb_answer_card_impact_event subsequent ON t.completed_at IS NOT NULL
+            AND subsequent.version_id=target.target_version_id AND subsequent.document_id=cs.document_id
+            AND subsequent.correction_id IS NOT NULL AND subsequent.applicability=target.applicability+1
+            AND subsequent.position&gt;t.upper_cut
+        LEFT JOIN kb_document_applicability_change correction ON correction.id=subsequent.correction_id
+            AND correction.doc_id=cs.document_id AND correction.version_id=target.target_version_id AND correction.visible_to_readers
+        LEFT JOIN LATERAL (SELECT count(*) FILTER (WHERE ch.kind&lt;&gt;'CLOSURE') AS change_count,
+                min(ch.occurred_at) FILTER (WHERE ch.kind&lt;&gt;'CLOSURE') AS first_impact_at,
+                max(ch.occurred_at) FILTER (WHERE ch.kind&lt;&gt;'CLOSURE') AS last_impact_at,
+                bool_or(ch.kind='INITIALIZATION') AS initialized,
+                string_agg(DISTINCT ch.kind,',' ORDER BY ch.kind) FILTER (WHERE ch.kind&lt;&gt;'CLOSURE') AS change_types
+            FROM kb_answer_card_impact_change ch WHERE ch.task_id=t.id AND ch.document_id=cs.document_id) aggregate ON TRUE
+        LEFT JOIN kb_answer_card_stewardship st ON st.card_id=c.id
+        CROSS JOIN sys_user u JOIN sys_dept dept ON dept.id=u.dept_id
+        WHERE t.id=#{taskId} AND <include refid="impactTaskAuthorization"/>
+        ORDER BY cs.document_id
+    </select>
+    <select id="changes" resultType="com.zhishiku.kb.app.domain.dto.answercard.AnswerCardImpactRows$Change" useCache="false" timeout="5">
+        SELECT ch.id AS change_id,COALESCE(ch.event_position,0) AS cursor_position,
+            ch.document_id,ch.kind AS change_type,ch.occurred_at AS event_at,
+            ch.recorded_at, CASE WHEN ch.kind='APPLICABILITY' THEN NULL ELSE original.version_id END AS base_version_id,
+            ch.target_version_id,
+            CASE WHEN ch.kind='APPLICABILITY' THEN ch.applicability-1 ELSE original.applicability_version END AS base_applicability_version,
+            ch.applicability AS target_applicability_version, (ch.kind='INITIALIZATION') AS initialized
+        FROM kb_answer_card_impact_change ch
+        JOIN kb_answer_card_impact_task t ON t.id=ch.task_id
+        JOIN kb_answer_card c ON c.id=t.card_id
+        JOIN kb_answer_card_revision r ON r.id=t.base_revision_id AND r.card_id=c.id
+        LEFT JOIN kb_answer_card_stewardship st ON st.card_id=c.id
+        JOIN kb_answer_card_source original ON original.revision_id=t.base_revision_id AND original.document_id=ch.document_id
+        CROSS JOIN sys_user u JOIN sys_dept dept ON dept.id=u.dept_id
+        WHERE t.id=#{taskId} AND ch.kind&lt;&gt;'CLOSURE' AND <include refid="impactTaskAuthorization"/>
+            AND EXISTS (SELECT 1 FROM kb_document_version v WHERE v.id=ch.target_version_id AND v.doc_id=ch.document_id
+                AND v.publication_evidence IN ('PUBLISHED','OBSERVED_CURRENT'))
+        <if test="afterId != null">AND (COALESCE(ch.event_position,0)&gt;#{afterPosition}
+            OR (COALESCE(ch.event_position,0)=#{afterPosition} AND ch.id&gt;#{afterId}))</if>
+        ORDER BY COALESCE(ch.event_position,0),ch.id LIMIT #{limit}
+    </select>
+    <select id="history" resultType="com.zhishiku.kb.app.domain.dto.answercard.AnswerCardImpactRows$History" useCache="false" timeout="5">
+        SELECT h.id AS history_id,h.kind AS type,h.occurred_at,h.recorded_at,
+            CASE h.kind
+                WHEN 'CREATED' THEN '首次来源变化已建立复核待办'
+                WHEN 'MERGED' THEN '新增一项固定来源变化'
+                WHEN 'DRAFT' THEN '已保存修订'
+                WHEN 'IN_REVIEW' THEN '修订已送交独立审核'
+                WHEN 'APPROVED' THEN '修订已通过独立审核'
+                WHEN 'REJECTED' THEN '审核驳回了修订'
+                WHEN 'WITHDRAWN' THEN '送审修订已撤回'
+                WHEN 'ASSIGNED' THEN '责任人已重新指定'
+                WHEN 'BLOCKED' THEN CASE h.blocker WHEN 'NEEDS_REASSIGN' THEN '需要重新指定责任人'
+                    WHEN 'ARCHIVED' THEN '所属空间已归档' ELSE '没有可用的正式依据' END
+                ELSE '处理资格已恢复' END AS summary,
+            h.revision_id,review.round_no
+        FROM kb_answer_card_impact_history h
+        JOIN kb_answer_card_impact_task t ON t.id=h.task_id
+        JOIN kb_answer_card c ON c.id=t.card_id
+        JOIN kb_answer_card_revision r ON r.id=t.base_revision_id AND r.card_id=c.id
+        LEFT JOIN kb_answer_card_review review ON review.id=h.review_id
+        LEFT JOIN kb_answer_card_stewardship st ON st.card_id=c.id
+        CROSS JOIN sys_user u JOIN sys_dept dept ON dept.id=u.dept_id
+        WHERE h.task_id=#{taskId} AND <include refid="impactTaskAuthorization"/>
+            AND (h.revision_id IS NULL OR
+                <include refid="impactRevisionReadable"><property name="revision" value="h.revision_id"/></include>)
+        <if test="afterId != null">AND h.id &lt; #{afterId}</if>
+        ORDER BY h.id DESC LIMIT #{limit}
+    </select>
+    <select id="documentCounts" resultType="com.zhishiku.kb.app.domain.dto.answercard.AnswerCardImpactRows$Count" useCache="false" timeout="5">
+        SELECT state AS status, count(*) AS count FROM (
+            SELECT (<include refid="impactStatus"/>) AS state <include refid="impactTaskFrom"/>
+            WHERE <include refid="impactTaskAuthorization"/>
+                AND EXISTS (SELECT 1 FROM kb_answer_card_impact_change ch WHERE ch.task_id=t.id
+                    AND ch.document_id=#{documentId} AND ch.target_version_id=#{versionId} AND ch.kind&lt;&gt;'CLOSURE')
+        ) visible GROUP BY state
+    </select>
+    <select id="documentCoverage" resultType="string" useCache="false" timeout="5">
+        SELECT CASE WHEN b.phase&lt;&gt;'DONE' OR EXISTS (
+            SELECT 1 FROM kb_answer_card_impact_work work JOIN kb_answer_card_impact_event e
+                ON e.position=work.event_position
+            WHERE e.document_id=#{documentId} AND e.version_id=#{versionId} AND work.finished_at IS NULL
+        ) THEN 'PENDING' ELSE 'COMPLETE' END
+        FROM kb_answer_card_impact_bootstrap b WHERE b.run_id=1
+    </select>
+    <select id="initialization" resultType="com.zhishiku.kb.app.domain.dto.answercard.AnswerCardImpactRows$Initialization" useCache="false" timeout="5">
+        SELECT b.phase,b.cut,b.ceiling,b.cursor_id,
+            (SELECT count(*) FROM kb_answer_card_impact_work w WHERE w.card_id IS NOT NULL AND w.finished_at IS NOT NULL) AS checked_count,
+            failures.card_check_failures+b.discovery_failed::integer+b.summary_failed::integer AS unresolved_failures,
+            b.discovery_failed::integer AS discovery_failures,failures.card_check_failures,
+            b.summary_failed::integer AS summary_failures,
+            b.progressed_at
+        FROM kb_answer_card_impact_bootstrap b
+        CROSS JOIN LATERAL (SELECT count(*) AS card_check_failures
+            FROM kb_answer_card_impact_work w
+            WHERE w.card_id IS NOT NULL AND w.attempts&gt;0 AND w.finished_at IS NULL) failures
+        WHERE b.run_id=1
+    </select>
+</mapper>

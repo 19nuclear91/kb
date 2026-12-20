@@ -19,7 +19,8 @@ class AnswerCardResponsePolicyTest {
     @Test
     void exactPathBoundaryAndErrorsArePrivateWithoutClaimingProtocolSuccess() {
         var policy = new AnswerCardResponsePolicy();
-        for (String path : List.of("/api/answer-cards", "/api/answer-cards/1/workspace", "/api/answer%2Dcards/search")) {
+        for (String path : List.of("/api/answer-cards", "/api/answer-cards/1/workspace", "/api/answer-cards/impacts/mine",
+                "/api/answer-cards/impacts/initialization", "/api/answer-cards/impacts/tasks/11/history", "/api/answer%2Dcards/search")) {
             var exchange = MockServerWebExchange.from(MockServerHttpRequest.method(HttpMethod.POST, URI.create(path)));
             policy.filter(exchange, current -> {
                 current.getResponse().getHeaders().set("X-Answer-Card-Version", "1");

@@ -28,6 +28,8 @@ export const perm = {
 } as const;
 export const canOpenSpaces = (access: AdminAccess) => (access.spaceStatus === 'ready' && access.spaces.length > 0) || access.has(perm.spaceCreate) || access.has(perm.spaceManageAll);
 export const canWorkCards = (access: AdminAccess) => access.has(perm.answerCardWrite) || access.has(perm.answerCardReview);
+/** 本人影响清单只包含当前负责工作及本人结案记录，要求卡片维护功能资格。 */
+export const canOwnCardImpacts = (access: AdminAccess) => access.has(perm.answerCardWrite);
 export const canManageCards = (access: AdminAccess) => access.has(perm.spaceManageAll) || access.spaceStatus === 'ready' && access.spaces.length > 0;
 /** 文档管理面板入口：知识空间条件之外再加密级调整权限；入口显示不代表任何文档可管理，面板各区块独立判定。 */
 export const canOpenDocuments = (access: AdminAccess) => canOpenSpaces(access) || access.has(perm.securityLevelWrite);

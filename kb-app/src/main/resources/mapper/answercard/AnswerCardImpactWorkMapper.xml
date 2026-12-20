@@ -1,0 +1,790 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zhishiku.kb.app.mapper.answercard.AnswerCardImpactWorkMapper">
+    <resultMap id="claim" type="com.zhishiku.kb.app.domain.dto.answercard.AnswerCardImpactWork$Claim">
+        <constructor>
+            <idArg column="work_id" javaType="_long"/>
+            <arg column="event_position" javaType="_long"/>
+            <arg column="after_revision_id" javaType="_long"/>
+            <arg column="claim_token" javaType="_long"/>
+            <arg column="attempts" javaType="_int"/>
+            <arg column="takeover" javaType="_boolean"/>
+        </constructor>
+    </resultMap>
+    <resultMap id="bootstrapClaim" type="com.zhishiku.kb.app.domain.dto.answercard.AnswerCardImpactWork$BootstrapClaim">
+        <constructor>
+            <idArg column="work_id" javaType="_long"/>
+            <arg column="card_id" javaType="_long"/>
+            <arg column="claim_token" javaType="_long"/>
+            <arg column="attempts" javaType="_int"/>
+            <arg column="takeover" javaType="_boolean"/>
+        </constructor>
+    </resultMap>
+    <resultMap id="deliveryClaim" type="com.zhishiku.kb.app.domain.dto.answercard.AnswerCardImpactWork$DeliveryClaim">
+        <constructor>
+            <idArg column="delivery_id" javaType="java.util.UUID" typeHandler="com.zhishiku.kb.app.config.UuidTypeHandler"/>
+            <arg column="claim_token" javaType="_long"/>
+            <arg column="attempts" javaType="_int"/>
+            <arg column="takeover" javaType="_boolean"/>
+        </constructor>
+    </resultMap>
+
+    <!-- 固定卡片上限内登记存量工作；发现游标与工作行在同一事务推进。 -->
+    <select id="discoverBootstrap" resultType="int" affectData="true" flushCache="true" useCache="false" timeout="5">
+        WITH bootstrap AS (
+            SELECT run_id,cursor_id,ceiling FROM kb_answer_card_impact_bootstrap
+            WHERE run_id=1 AND phase='SCANNING' FOR UPDATE
+        ), batch AS (
+            SELECT card.id FROM kb_answer_card card CROSS JOIN bootstrap
+            WHERE card.id&gt;bootstrap.cursor_id AND card.id&lt;=bootstrap.ceiling
+            ORDER BY card.id LIMIT #{limit}
+        ), inserted AS (
+            INSERT INTO kb_answer_card_impact_work(card_id)
+            SELECT id FROM batch ON CONFLICT (card_id) DO NOTHING
+            RETURNING id
+        ), measured AS (
+            SELECT count(*) AS discovered, max(id) AS last_card_id FROM batch
+        ), advanced AS (
+            UPDATE kb_answer_card_impact_bootstrap state
+            SET cursor_id=CASE WHEN measured.discovered&lt;#{limit} THEN state.ceiling
+                ELSE GREATEST(state.cursor_id,measured.last_card_id) END,
+                discovery_failed=FALSE,progressed_at=clock_timestamp()
+            FROM bootstrap,measured
+            WHERE state.run_id=bootstrap.run_id AND state.phase='SCANNING'
+            RETURNING state.cursor_id
+        )
+        SELECT count(*)::integer FROM inserted
+    </select>
+
+    <!-- 存量逐卡核对和事件分析共用租约表，但仅在初始化阶段领取 card_id 工作。 -->
+    <select id="claimBootstrap" resultMap="bootstrapClaim" affectData="true" flushCache="true" useCache="false" timeout="5">
+        UPDATE kb_answer_card_impact_work work
+        SET owner_id=#{owner},claim_token=work.claim_token+1,
+            takeovers=work.takeovers+CASE WHEN due.takeover THEN 1 ELSE 0 END,
+            due_at=clock_timestamp()+make_interval(secs=&gt;#{leaseSeconds})
+        FROM (SELECT candidate.id,(candidate.owner_id IS NOT NULL) AS takeover
+            FROM kb_answer_card_impact_work candidate
+            JOIN kb_answer_card_impact_bootstrap state ON state.run_id=1 AND state.phase='SCANNING'
+            WHERE candidate.card_id IS NOT NULL AND candidate.finished_at IS NULL
+                AND candidate.due_at&lt;=clock_timestamp()
+            ORDER BY candidate.due_at,candidate.card_id LIMIT #{limit}
+            FOR UPDATE OF candidate SKIP LOCKED) due
+        WHERE work.id=due.id
+        RETURNING work.id AS work_id,work.card_id,work.claim_token,work.attempts,due.takeover
+    </select>
+
+    <select id="lockBootstrapClaim" resultType="long" useCache="false" timeout="5">
+        SELECT id FROM kb_answer_card_impact_work
+        WHERE id=#{workId} AND card_id=#{cardId} AND event_position IS NULL
+            AND owner_id=#{owner} AND claim_token=#{claimToken}
+            AND finished_at IS NULL AND due_at&gt;clock_timestamp()
+        FOR UPDATE
+    </select>
+
+    <!-- 仅对分界时仍在用的原修订作一次存量差异快照；新批准修订由实时来源工作负责。 -->
+    <select id="initializeCard" resultType="int" affectData="true" flushCache="true" useCache="false" timeout="5">
+        WITH bootstrap AS (
+            SELECT cut,ceiling FROM kb_answer_card_impact_bootstrap WHERE run_id=1 AND phase='SCANNING'
+        ), base AS (
+            SELECT card.id AS card_id,card.published_revision_id AS base_revision_id,
+                stewardship.responsible_user_id
+            FROM kb_answer_card card
+            LEFT JOIN kb_answer_card_stewardship stewardship ON stewardship.card_id=card.id
+            CROSS JOIN bootstrap
+            WHERE card.id=#{cardId} AND card.id&lt;=bootstrap.ceiling AND card.published_revision_id IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM kb_answer_card_impact_action action
+                    WHERE action.kind='APPROVED' AND action.revision_id=card.published_revision_id)
+        ), snapshots AS (
+            SELECT base.card_id,base.base_revision_id,source.document_id,
+                target.target_version_id,target.target_applicability
+            FROM base
+            JOIN kb_answer_card_source source ON source.revision_id=base.base_revision_id
+            JOIN kb_document document ON document.id=source.document_id
+            LEFT JOIN kb_answer_card_impact_baseline baseline ON baseline.document_id=document.id
+            LEFT JOIN kb_document_version_applicability bound_current
+                ON bound_current.version_id=source.version_id AND bound_current.doc_id=source.document_id
+            CROSS JOIN bootstrap
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN baseline.document_id IS NOT NULL THEN baseline.version_id
+                        ELSE document.current_version_id END AS target_version_id
+            ) chosen
+            JOIN LATERAL (
+                SELECT chosen.target_version_id,
+                    COALESCE((SELECT correction.applicability-1
+                        FROM kb_answer_card_impact_event correction
+                        WHERE correction.correction_id IS NOT NULL AND correction.document_id=source.document_id
+                            AND correction.version_id=chosen.target_version_id AND correction.position&gt;bootstrap.cut
+                        ORDER BY correction.position LIMIT 1),
+                        COALESCE(target_current.applicability_version,0)) AS target_applicability,
+                    COALESCE((SELECT correction.applicability-1
+                        FROM kb_answer_card_impact_event correction
+                        WHERE correction.correction_id IS NOT NULL AND correction.document_id=source.document_id
+                            AND correction.version_id=source.version_id AND correction.position&gt;bootstrap.cut
+                        ORDER BY correction.position LIMIT 1),
+                        COALESCE(bound_current.applicability_version,0)) AS bound_applicability
+                FROM (SELECT 1) seed
+                LEFT JOIN kb_document_version_applicability target_current
+                    ON target_current.version_id=chosen.target_version_id AND target_current.doc_id=source.document_id
+            ) target ON TRUE
+            WHERE EXISTS (SELECT 1 FROM kb_document_version v WHERE v.id=chosen.target_version_id
+                AND v.doc_id=source.document_id AND v.publication_evidence IN ('PUBLISHED','OBSERVED_CURRENT'))
+                AND (chosen.target_version_id&lt;&gt;source.version_id
+                    OR target.bound_applicability&gt;source.applicability_version)
+        ), create_task AS (
+            INSERT INTO kb_answer_card_impact_task(card_id,base_revision_id,tenure,signal)
+            SELECT base.card_id,base.base_revision_id,
+                COALESCE((SELECT max(action.card_version) FROM kb_answer_card_impact_action action
+                    WHERE action.card_id=base.card_id AND action.kind='ASSIGNED'
+                        AND action.responsible_id=base.responsible_user_id),0),0
+            FROM base WHERE EXISTS (SELECT 1 FROM snapshots WHERE snapshots.card_id=base.card_id)
+                AND NOT EXISTS (SELECT 1 FROM kb_answer_card_impact_task task
+                    WHERE task.card_id=base.card_id AND task.base_revision_id=base.base_revision_id)
+            ON CONFLICT (base_revision_id) DO NOTHING
+            RETURNING id,card_id,base_revision_id,created_at
+        ), task_targets AS (
+            SELECT task.id,task.card_id,task.base_revision_id
+            FROM snapshots JOIN kb_answer_card_impact_task task
+                ON task.card_id=snapshots.card_id AND task.base_revision_id=snapshots.base_revision_id
+            UNION
+            SELECT created.id,created.card_id,created.base_revision_id FROM create_task created
+        ), recorded AS (
+            INSERT INTO kb_answer_card_impact_change(task_id,base_revision_id,document_id,target_version_id,
+                applicability,kind,event_position,occurred_at)
+            SELECT task.id,snapshot.base_revision_id,snapshot.document_id,snapshot.target_version_id,
+                snapshot.target_applicability,'INITIALIZATION',NULL,clock_timestamp()
+            FROM snapshots snapshot JOIN task_targets task
+                ON task.card_id=snapshot.card_id AND task.base_revision_id=snapshot.base_revision_id
+            ON CONFLICT DO NOTHING
+            RETURNING id,task_id,occurred_at
+        ), created_history AS (
+            INSERT INTO kb_answer_card_impact_history(task_id,kind,occurred_at)
+            SELECT created.id,'CREATED',created.created_at FROM create_task created
+            ON CONFLICT DO NOTHING
+            RETURNING id
+        ), merged_history AS (
+            INSERT INTO kb_answer_card_impact_history(task_id,kind,change_id,occurred_at)
+            SELECT recorded.task_id,'MERGED',recorded.id,recorded.occurred_at FROM recorded
+            ON CONFLICT DO NOTHING
+            RETURNING id
+        ), action_history AS (
+            INSERT INTO kb_answer_card_impact_history(task_id,kind,action_id,revision_id,review_id,occurred_at)
+            SELECT task.id,action.kind,action.id,action.revision_id,action.review_id,action.occurred_at
+            FROM task_targets task JOIN kb_answer_card_impact_action action
+                ON action.card_id=task.card_id AND action.base_revision_id=task.base_revision_id
+            CROSS JOIN bootstrap
+            WHERE action.source_cut&gt;=bootstrap.cut
+                AND action.kind IN ('DRAFT','IN_REVIEW','APPROVED','REJECTED','WITHDRAWN','ASSIGNED')
+            ON CONFLICT DO NOTHING
+            RETURNING id
+        )
+        SELECT count(*)::integer FROM recorded
+    </select>
+
+    <update id="finishBootstrapCard" timeout="5">
+        WITH finished AS (
+            UPDATE kb_answer_card_impact_work
+            SET owner_id=NULL,finished_at=clock_timestamp(),due_at=clock_timestamp(),attempts=0,error_class=NULL
+            WHERE id=#{workId} AND card_id=#{cardId} AND owner_id=#{owner} AND claim_token=#{claimToken}
+                AND finished_at IS NULL AND due_at&gt;clock_timestamp()
+            RETURNING id
+        )
+        UPDATE kb_answer_card_impact_bootstrap SET progressed_at=clock_timestamp()
+        WHERE run_id=1 AND EXISTS (SELECT 1 FROM finished)
+    </update>
+
+    <select id="lockBootstrapState" resultType="long" useCache="false" timeout="5">
+        SELECT run_id FROM kb_answer_card_impact_bootstrap WHERE run_id=1 FOR UPDATE
+    </select>
+
+    <update id="advanceBootstrapPhase" timeout="5">
+        UPDATE kb_answer_card_impact_bootstrap state
+        SET phase='SUMMARIZING',cursor_id=0,progressed_at=clock_timestamp()
+        WHERE state.run_id=1 AND state.phase='SCANNING' AND NOT state.discovery_failed
+            AND state.cursor_id&gt;=state.ceiling
+            AND NOT EXISTS (SELECT 1 FROM kb_answer_card_impact_work work
+                WHERE work.card_id IS NOT NULL AND work.finished_at IS NULL)
+    </update>
+
+    <!-- 固定原始任职成员；只读取含初始化差异的任务，通知派生仍独立重试。 -->
+    <select id="summarizeBootstrap" resultType="int" affectData="true" flushCache="true" useCache="false" timeout="5">
+        WITH state AS (
+            SELECT run_id,cursor_id FROM kb_answer_card_impact_bootstrap
+            WHERE run_id=1 AND phase='SUMMARIZING' FOR UPDATE
+        ), batch AS (
+            SELECT task.id,task.tenure,stewardship.responsible_user_id
+            FROM kb_answer_card_impact_task task CROSS JOIN state
+            LEFT JOIN kb_answer_card_stewardship stewardship ON stewardship.card_id=task.card_id
+            WHERE task.id&gt;state.cursor_id AND EXISTS (SELECT 1 FROM kb_answer_card_impact_change change
+                WHERE change.task_id=task.id AND change.kind='INITIALIZATION')
+            ORDER BY task.id LIMIT #{limit}
+        ), recipients AS (
+            SELECT DISTINCT responsible_user_id FROM batch WHERE responsible_user_id IS NOT NULL
+        ), deliveries AS (
+            INSERT INTO kb_answer_card_impact_delivery(recipient,kind,task_id,epoch,signal)
+            SELECT recipient.responsible_user_id,'SUMMARY',NULL,1,0 FROM recipients recipient
+            ON CONFLICT DO NOTHING
+            RETURNING id,recipient
+        ), available_deliveries AS (
+            SELECT delivery.id,delivery.recipient FROM deliveries delivery
+            UNION
+            SELECT existing.id,existing.recipient FROM kb_answer_card_impact_delivery existing
+            JOIN recipients recipient ON recipient.responsible_user_id=existing.recipient
+            WHERE existing.kind='SUMMARY'
+        ), members AS (
+            INSERT INTO kb_answer_card_impact_delivery_member(delivery_id,task_id,tenure)
+            SELECT delivery.id,batch.id,batch.tenure
+            FROM batch JOIN available_deliveries delivery ON delivery.recipient=batch.responsible_user_id
+            JOIN kb_answer_card_impact_task task ON task.id=batch.id AND task.tenure=batch.tenure
+            JOIN kb_answer_card_stewardship current_stewardship ON current_stewardship.card_id=task.card_id
+                AND current_stewardship.responsible_user_id=batch.responsible_user_id
+            WHERE batch.responsible_user_id IS NOT NULL AND task.completed_at IS NULL
+                AND COALESCE(<include refid="com.zhishiku.kb.app.mapper.answercard.AnswerCardImpactQueryMapper.currentBlocker"><property name="taskKey" value="task.id"/></include>,'') IN ('','NO_SOURCE')
+            ON CONFLICT (task_id) DO NOTHING
+            RETURNING task_id
+        ), measured AS (
+            SELECT count(*) AS scanned,COALESCE(max(id),(SELECT cursor_id FROM state)) AS last_id FROM batch
+        ), advanced AS (
+            UPDATE kb_answer_card_impact_bootstrap bootstrap
+            SET cursor_id=measured.last_id,
+                phase=CASE WHEN measured.scanned&lt;#{limit} THEN 'DONE' ELSE 'SUMMARIZING' END,
+                summary_failed=FALSE,progressed_at=clock_timestamp()
+            FROM state,measured
+            WHERE bootstrap.run_id=state.run_id AND bootstrap.phase='SUMMARIZING'
+            RETURNING bootstrap.phase
+        )
+        SELECT count(*)::integer FROM members
+    </select>
+
+    <!-- 在失败批次回滚后单独记录安全类别；恢复时仍沿用原批次和游标。 -->
+    <update id="failBootstrapDiscovery" timeout="5">
+        UPDATE kb_answer_card_impact_bootstrap SET discovery_failed=TRUE,progressed_at=clock_timestamp()
+        WHERE run_id=1 AND phase='SCANNING'
+    </update>
+
+    <update id="failBootstrapSummary" timeout="5">
+        UPDATE kb_answer_card_impact_bootstrap SET summary_failed=TRUE,progressed_at=clock_timestamp()
+        WHERE run_id=1 AND phase='SUMMARIZING'
+    </update>
+
+    <select id="claimDeliveries" resultMap="deliveryClaim" affectData="true" flushCache="true" useCache="false" timeout="5">
+        UPDATE kb_answer_card_impact_delivery delivery
+        SET lease_owner=#{owner},claim_token=delivery.claim_token+1,
+            takeovers=delivery.takeovers+CASE WHEN due.takeover THEN 1 ELSE 0 END,
+            lease_until=clock_timestamp()+make_interval(secs=&gt;#{leaseSeconds})
+        FROM (SELECT candidate.id,candidate.lease_owner IS NOT NULL AS takeover
+            FROM kb_answer_card_impact_delivery candidate
+            WHERE candidate.status='PENDING' AND candidate.next_attempt_at&lt;=clock_timestamp()
+                AND (candidate.lease_until IS NULL OR candidate.lease_until&lt;=clock_timestamp())
+                AND (candidate.kind&lt;&gt;'SUMMARY' OR EXISTS (SELECT 1 FROM kb_answer_card_impact_bootstrap
+                    WHERE run_id=1 AND phase='DONE'))
+            ORDER BY candidate.next_attempt_at,candidate.created_at,candidate.id
+            LIMIT #{limit} FOR UPDATE OF candidate SKIP LOCKED) due
+        WHERE delivery.id=due.id
+        RETURNING delivery.id AS delivery_id,delivery.claim_token,delivery.attempts,due.takeover
+    </select>
+
+    <!-- 先锁单项卡片和待办，再以新语句快照领取工作行。汇总无单一卡片，在派生语句复查原成员。 -->
+    <select id="lockDeliveryTarget" resultType="int" flushCache="true" useCache="false" timeout="5">
+        WITH job AS MATERIALIZED (
+            SELECT task_id,kind FROM kb_answer_card_impact_delivery WHERE id=#{deliveryId}
+                AND lease_owner=#{owner} AND claim_token=#{claimToken} AND status='PENDING'
+                AND lease_until&gt;clock_timestamp()
+        ), locked_card AS MATERIALIZED (
+            SELECT card.id FROM job JOIN kb_answer_card_impact_task task ON task.id=job.task_id
+            JOIN kb_answer_card card ON card.id=task.card_id FOR UPDATE OF card
+        ), locked_task AS MATERIALIZED (
+            SELECT task.id FROM job JOIN kb_answer_card_impact_task task ON task.id=job.task_id
+            JOIN locked_card ON locked_card.id=task.card_id FOR UPDATE OF task
+        )
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM locked_task) OR EXISTS (SELECT 1 FROM job WHERE kind='SUMMARY')
+            THEN 1 ELSE 0 END
+    </select>
+    <select id="dispatchDelivery" resultType="int" affectData="true" flushCache="true" useCache="false" timeout="8">
+        WITH job AS (
+            SELECT delivery.* FROM kb_answer_card_impact_delivery delivery
+            WHERE delivery.id=#{deliveryId} AND delivery.lease_owner=#{owner}
+                AND delivery.claim_token=#{claimToken} AND delivery.status='PENDING'
+                AND delivery.lease_until&gt;clock_timestamp() FOR UPDATE
+        ), valid AS (
+            SELECT job.id,CASE
+                WHEN job.kind='REVIEW' THEN EXISTS (
+                    SELECT 1 FROM kb_answer_card_impact_task task
+                    JOIN kb_answer_card card ON card.id=task.card_id
+                    JOIN kb_answer_card_stewardship stewardship ON stewardship.card_id=task.card_id
+                    JOIN kb_space space ON space.id=card.space_id
+                    JOIN sys_user u ON u.id=job.recipient JOIN sys_dept dept ON dept.id=u.dept_id
+                    WHERE task.id=job.task_id AND task.completed_at IS NULL
+                        AND task.tenure=job.epoch AND task.signal=job.signal
+                        AND COALESCE(<include refid="com.zhishiku.kb.app.mapper.answercard.AnswerCardImpactQueryMapper.currentBlocker"><property name="taskKey" value="task.id"/></include>,'') IN ('','NO_SOURCE')
+                        AND stewardship.responsible_user_id=job.recipient AND NOT space.archived
+                        AND u.enabled AND dept.enabled AND NOT u.must_change_password
+                        AND EXISTS (SELECT 1 FROM sys_user_role ur JOIN sys_role_permission rp ON rp.role_id=ur.role_id
+                            WHERE ur.user_id=u.id AND rp.permission='answer:card:write')
+                        AND EXISTS (SELECT 1 FROM kb_space_acl acl WHERE acl.space_id=card.space_id AND acl.permission='view'
+                            AND acl.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
+                        AND EXISTS (SELECT 1 FROM kb_space_acl acl WHERE acl.space_id=card.space_id AND acl.permission='edit'
+                            AND acl.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
+                        AND NOT EXISTS (SELECT 1 FROM kb_answer_card_source source
+                            JOIN kb_document d ON d.id=source.document_id
+                            JOIN kb_document_version version ON version.id=source.version_id AND version.doc_id=d.id
+                            JOIN kb_space source_space ON source_space.id=d.space_id
+                         WHERE source.revision_id=task.base_revision_id AND (d.status IN ('deleted','archived')
+                                OR source_space.archived OR d.security_level&gt;u.clearance_level
+                                OR version.publication_evidence NOT IN ('PUBLISHED','OBSERVED_CURRENT')
+                                OR NOT (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.viewGrant"/>)))
+                        AND NOT EXISTS (SELECT 1 FROM kb_answer_card_source source
+                            JOIN kb_document d ON d.id=source.document_id
+                             LEFT JOIN kb_document_version version ON version.id=COALESCE(d.current_version_id,source.version_id) AND version.doc_id=d.id
+                            JOIN kb_space source_space ON source_space.id=d.space_id
+                            WHERE source.revision_id=task.base_revision_id AND (d.status IN ('deleted','archived')
+                                OR source_space.archived OR version.id IS NULL OR d.security_level&gt;u.clearance_level
+                                OR version.publication_evidence NOT IN ('PUBLISHED','OBSERVED_CURRENT')
+                                OR NOT (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.viewGrant"/>)))
+                )
+                WHEN job.kind='REASSIGN' THEN EXISTS (
+                    SELECT 1 FROM kb_answer_card_impact_task task JOIN kb_answer_card card ON card.id=task.card_id
+                    JOIN kb_space space ON space.id=card.space_id
+                    JOIN sys_user u ON u.id=job.recipient JOIN sys_dept dept ON dept.id=u.dept_id
+                    WHERE task.id=job.task_id AND task.completed_at IS NULL AND task.blocker='NEEDS_REASSIGN'
+                        AND <include refid="com.zhishiku.kb.app.mapper.answercard.AnswerCardImpactQueryMapper.currentBlocker"><property name="taskKey" value="task.id"/></include>='NEEDS_REASSIGN'
+                        AND task.block_epoch=job.epoch AND NOT space.archived AND u.enabled AND dept.enabled
+                        AND NOT u.must_change_password AND (EXISTS (SELECT 1 FROM sys_user_role ur
+                            JOIN sys_role_permission rp ON rp.role_id=ur.role_id
+                            WHERE ur.user_id=u.id AND rp.permission='space:manage-all')
+                            OR EXISTS (SELECT 1 FROM kb_space_acl acl WHERE acl.space_id=card.space_id
+                                AND acl.permission='manage' AND acl.principal_key IN (
+                                    <include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>)))
+                )
+                WHEN job.kind='SUMMARY' THEN EXISTS (
+                    SELECT 1 FROM kb_answer_card_impact_delivery_member member
+                    JOIN kb_answer_card_impact_task task ON task.id=member.task_id
+                    JOIN kb_answer_card card ON card.id=task.card_id
+                    JOIN kb_answer_card_stewardship stewardship ON stewardship.card_id=task.card_id
+                    JOIN kb_space space ON space.id=card.space_id
+                    JOIN sys_user u ON u.id=job.recipient JOIN sys_dept dept ON dept.id=u.dept_id
+                    WHERE member.delivery_id=job.id AND task.completed_at IS NULL
+                        AND COALESCE(<include refid="com.zhishiku.kb.app.mapper.answercard.AnswerCardImpactQueryMapper.currentBlocker"><property name="taskKey" value="task.id"/></include>,'') IN ('','NO_SOURCE')
+                        AND task.tenure=member.tenure AND stewardship.responsible_user_id=job.recipient
+                        AND NOT space.archived AND u.enabled AND dept.enabled AND NOT u.must_change_password
+                        AND EXISTS (SELECT 1 FROM sys_user_role ur JOIN sys_role_permission rp ON rp.role_id=ur.role_id
+                            WHERE ur.user_id=u.id AND rp.permission='answer:card:write')
+                        AND EXISTS (SELECT 1 FROM kb_space_acl acl WHERE acl.space_id=card.space_id AND acl.permission='view'
+                            AND acl.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
+                        AND EXISTS (SELECT 1 FROM kb_space_acl acl WHERE acl.space_id=card.space_id AND acl.permission='edit'
+                            AND acl.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
+                        AND NOT EXISTS (SELECT 1 FROM kb_answer_card_source source
+                            JOIN kb_document d ON d.id=source.document_id
+                            JOIN kb_document_version version ON version.id=source.version_id AND version.doc_id=d.id
+                            JOIN kb_space source_space ON source_space.id=d.space_id
+                         WHERE source.revision_id=task.base_revision_id AND (d.status IN ('deleted','archived')
+                                OR source_space.archived OR d.security_level&gt;u.clearance_level
+                                OR version.publication_evidence NOT IN ('PUBLISHED','OBSERVED_CURRENT')
+                                OR NOT (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.viewGrant"/>)))
+                        AND NOT EXISTS (SELECT 1 FROM kb_answer_card_source source
+                            JOIN kb_document d ON d.id=source.document_id
+                             LEFT JOIN kb_document_version version ON version.id=COALESCE(d.current_version_id,source.version_id) AND version.doc_id=d.id
+                            JOIN kb_space source_space ON source_space.id=d.space_id
+                            WHERE source.revision_id=task.base_revision_id AND (d.status IN ('deleted','archived')
+                                OR source_space.archived OR version.id IS NULL OR d.security_level&gt;u.clearance_level
+                                OR version.publication_evidence NOT IN ('PUBLISHED','OBSERVED_CURRENT')
+                                OR NOT (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.viewGrant"/>)))
+                )
+                ELSE FALSE END AS eligible FROM job
+        ), inserted AS (
+            INSERT INTO kb_user_notification(notification_id,recipient_user_id,type,impact_delivery_id)
+            SELECT gen_random_uuid(),job.recipient,
+                CASE job.kind WHEN 'REVIEW' THEN 'ANSWER_CARD_IMPACT_REVIEW'
+                    WHEN 'REASSIGN' THEN 'ANSWER_CARD_IMPACT_REASSIGN'
+                    ELSE 'ANSWER_CARD_IMPACT_SUMMARY' END,job.id
+            FROM job JOIN valid ON valid.id=job.id AND valid.eligible
+            ON CONFLICT (impact_delivery_id,recipient_user_id) DO NOTHING
+            RETURNING impact_delivery_id
+        ), finished AS (
+            UPDATE kb_answer_card_impact_delivery delivery
+            SET status=CASE WHEN valid.eligible THEN 'SENT' ELSE 'SUPPRESSED' END,
+                notified=valid.eligible,lease_owner=NULL,lease_until=NULL,error_class=NULL
+            FROM job JOIN valid ON valid.id=job.id
+            WHERE delivery.id=job.id AND delivery.lease_owner=#{owner} AND delivery.claim_token=#{claimToken}
+                AND delivery.lease_until&gt;clock_timestamp()
+            RETURNING delivery.id
+        )
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM job) AND EXISTS (SELECT 1 FROM finished) THEN 1 ELSE 0 END
+    </select>
+
+    <update id="postponeDelivery" timeout="5">
+        UPDATE kb_answer_card_impact_delivery SET lease_owner=NULL,lease_until=NULL,
+            attempts=attempts+1,next_attempt_at=clock_timestamp()+make_interval(secs=&gt;#{delaySeconds}),
+            error_class='DERIVATION_FAILED'
+        WHERE id=#{deliveryId} AND lease_owner=#{owner} AND claim_token=#{claimToken} AND status='PENDING'
+            AND lease_until&gt;clock_timestamp()
+    </update>
+
+    <select id="qualificationCandidates" resultType="com.zhishiku.kb.app.domain.dto.answercard.AnswerCardImpactWork$Candidate"
+            useCache="false" timeout="5">
+        WITH candidates AS (
+            SELECT task.card_id,task.base_revision_id,task.checked_at,task.id
+            FROM kb_answer_card_impact_task task
+            WHERE task.completed_at IS NULL AND ((task.checked_at IS NULL
+                OR task.checked_at&lt;clock_timestamp()-make_interval(secs=&gt;#{intervalSeconds}))
+                OR (task.blocker='NEEDS_REASSIGN' AND NOT task.reassign_complete))
+            ORDER BY task.checked_at NULLS FIRST,task.id LIMIT #{limit}
+        )
+        SELECT card_id,base_revision_id FROM candidates ORDER BY card_id
+    </select>
+
+    <select id="backlog" resultType="com.zhishiku.kb.app.domain.dto.answercard.AnswerCardImpactWork$Backlog"
+            useCache="false" timeout="5">
+        WITH work AS (
+            SELECT count(*) FILTER (WHERE event_position IS NOT NULL AND finished_at IS NULL) AS events,
+                count(*) FILTER (WHERE card_id IS NOT NULL AND finished_at IS NULL) AS bootstrap_cards,
+                count(*) FILTER (WHERE error_class='ANALYSIS_FAILED' AND finished_at IS NULL) AS analysis_failures,
+                count(*) FILTER (WHERE error_class='CARD_CHECK_FAILED' AND finished_at IS NULL) AS card_check_failures,
+                COALESCE(sum(takeovers),0) AS takeovers,min(created_at) FILTER (WHERE finished_at IS NULL) AS oldest
+            FROM kb_answer_card_impact_work
+        ), delivery AS (
+            SELECT count(*) FILTER (WHERE status='PENDING') AS deliveries,
+                count(*) FILTER (WHERE status='PENDING' AND error_class='DERIVATION_FAILED') AS delivery_failures,
+                COALESCE(sum(takeovers),0) AS takeovers,min(created_at) FILTER (WHERE status='PENDING') AS oldest
+            FROM kb_answer_card_impact_delivery
+        )
+        SELECT work.events,work.bootstrap_cards,delivery.deliveries,
+            CASE WHEN b.phase='SCANNING' THEN (SELECT count(*) FROM kb_answer_card c
+                WHERE c.id&gt;b.cursor_id AND c.id&lt;=b.ceiling) ELSE 0 END AS undiscovered,
+            CASE WHEN b.discovery_failed THEN 1::bigint ELSE 0 END AS discovery_failures,
+            work.analysis_failures,work.card_check_failures,
+            CASE WHEN b.summary_failed THEN 1::bigint ELSE 0 END AS summary_failures,delivery.delivery_failures,
+            work.takeovers+delivery.takeovers AS takeovers,
+            GREATEST(0,EXTRACT(EPOCH FROM (statement_timestamp()-LEAST(work.oldest,delivery.oldest))))::double precision AS oldest_seconds,
+            statement_timestamp() AS sampled_at
+        FROM kb_answer_card_impact_bootstrap b CROSS JOIN work CROSS JOIN delivery WHERE b.run_id=1
+    </select>
+
+    <!-- 责任失格与空间归档按全局事实记录；NO_SOURCE限于影响后保存且所选来源均无可用当前版的完整候选。 -->
+    <select id="refreshBlocker" resultType="int" affectData="true" flushCache="true" useCache="false" timeout="5">
+        WITH current_task AS (
+            SELECT task.id,task.card_id,task.base_revision_id,task.blocker,task.block_epoch
+            FROM kb_answer_card_impact_task task
+            WHERE task.card_id=#{cardId} AND task.base_revision_id=#{baseRevisionId} AND task.completed_at IS NULL
+            FOR UPDATE
+        ), desired AS (
+            SELECT task.id,task.blocker AS prior_blocker,
+                <include refid="com.zhishiku.kb.app.mapper.answercard.AnswerCardImpactQueryMapper.currentBlocker">
+                    <property name="taskKey" value="task.id"/>
+                </include> AS next_blocker
+            FROM current_task task
+        ), moved AS (
+            UPDATE kb_answer_card_impact_task task
+            SET blocker=desired.next_blocker,
+                block_epoch=task.block_epoch+CASE WHEN desired.next_blocker IS NOT NULL
+                    AND desired.prior_blocker IS DISTINCT FROM desired.next_blocker
+                    THEN 1 ELSE 0 END,
+                reassign_cursor=CASE WHEN desired.next_blocker='NEEDS_REASSIGN'
+                    AND desired.prior_blocker IS DISTINCT FROM desired.next_blocker THEN 0
+                    WHEN desired.next_blocker IS NULL THEN 0 ELSE task.reassign_cursor END,
+                reassign_complete=CASE WHEN desired.next_blocker='NEEDS_REASSIGN'
+                    AND desired.prior_blocker IS DISTINCT FROM desired.next_blocker THEN FALSE
+                    WHEN desired.next_blocker IS NULL THEN TRUE ELSE task.reassign_complete END,
+                checked_at=clock_timestamp()
+            FROM desired
+            WHERE task.id=desired.id AND task.blocker IS DISTINCT FROM desired.next_blocker
+            RETURNING task.id,task.card_id,task.base_revision_id,task.blocker,task.block_epoch,
+                desired.prior_blocker
+        ), checked AS (
+            UPDATE kb_answer_card_impact_task task SET checked_at=clock_timestamp()
+            FROM current_task
+            WHERE task.id=current_task.id AND NOT EXISTS (SELECT 1 FROM moved)
+            RETURNING task.id
+        ), blocked_history AS (
+            INSERT INTO kb_answer_card_impact_history(task_id,kind,epoch,blocker,occurred_at)
+            SELECT moved.id,'BLOCKED',moved.block_epoch,moved.blocker,clock_timestamp()
+            FROM moved WHERE moved.blocker IS NOT NULL
+            ON CONFLICT DO NOTHING
+            RETURNING id
+        ), recovered_history AS (
+            INSERT INTO kb_answer_card_impact_history(task_id,kind,epoch,occurred_at)
+            SELECT moved.id,'RECOVERED',moved.block_epoch,clock_timestamp()
+            FROM moved WHERE moved.blocker IS NULL AND moved.prior_blocker IS NOT NULL
+            ON CONFLICT DO NOTHING
+            RETURNING id
+        )
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM current_task) THEN 1 ELSE 0 END
+    </select>
+
+    <select id="registerReassignmentBatch" resultType="int" affectData="true" flushCache="true" useCache="false" timeout="5">
+        WITH task AS (
+            SELECT current.id,current.card_id,current.block_epoch,current.reassign_cursor,current.reassign_complete
+            FROM kb_answer_card_impact_task current
+            WHERE current.card_id=#{cardId} AND current.base_revision_id=#{baseRevisionId}
+                AND current.completed_at IS NULL AND current.blocker='NEEDS_REASSIGN'
+            FOR UPDATE
+        ), managers AS (
+            SELECT u.id AS recipient,task.id AS task_id,task.block_epoch
+            FROM task JOIN kb_answer_card card ON card.id=task.card_id
+            CROSS JOIN sys_user u JOIN sys_dept dept ON dept.id=u.dept_id
+            WHERE u.id&gt;CASE WHEN task.reassign_complete THEN 0 ELSE task.reassign_cursor END
+                AND u.enabled AND dept.enabled AND NOT u.must_change_password
+                AND (EXISTS (SELECT 1 FROM sys_user_role ur JOIN sys_role_permission rp ON rp.role_id=ur.role_id
+                        WHERE ur.user_id=u.id AND rp.permission='space:manage-all')
+                    OR EXISTS (SELECT 1 FROM kb_space_acl acl WHERE acl.space_id=card.space_id AND acl.permission='manage'
+                        AND acl.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>)))
+            ORDER BY u.id LIMIT #{limit}
+        ), deliveries AS (
+            INSERT INTO kb_answer_card_impact_delivery(recipient,kind,task_id,epoch,signal)
+            SELECT recipient,'REASSIGN',task_id,block_epoch,0 FROM managers
+            ON CONFLICT (task_id,epoch,recipient,kind,signal) DO UPDATE
+            SET status='PENDING',next_attempt_at=clock_timestamp(),attempts=0,error_class=NULL
+            WHERE kb_answer_card_impact_delivery.status='SUPPRESSED'
+            RETURNING id
+        ), measured AS (
+            SELECT count(*) AS scanned,COALESCE(max(recipient),(SELECT reassign_cursor FROM task)) AS last_id
+            FROM managers
+        ), advanced AS (
+            UPDATE kb_answer_card_impact_task current
+            SET reassign_cursor=measured.last_id,
+                reassign_complete=measured.scanned&lt;#{limit},checked_at=clock_timestamp()
+            FROM task,measured
+            WHERE current.id=task.id
+            RETURNING current.id
+        )
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM task) THEN 1 ELSE 0 END
+    </select>
+
+    <update id="releaseBootstrap" timeout="5">
+        UPDATE kb_answer_card_impact_work
+        SET owner_id=NULL,due_at=clock_timestamp()
+        WHERE id=#{workId} AND card_id=#{cardId} AND owner_id=#{owner} AND claim_token=#{claimToken}
+            AND finished_at IS NULL AND due_at&gt;clock_timestamp()
+    </update>
+
+    <update id="postponeBootstrap" timeout="5">
+        WITH postponed AS (
+            UPDATE kb_answer_card_impact_work
+            SET owner_id=NULL,attempts=attempts+1,error_class='CARD_CHECK_FAILED',
+                due_at=clock_timestamp()+make_interval(secs=&gt;#{delaySeconds})
+            WHERE id=#{workId} AND card_id=#{cardId} AND owner_id=#{owner} AND claim_token=#{claimToken}
+                AND finished_at IS NULL AND due_at&gt;clock_timestamp()
+            RETURNING id
+        )
+        UPDATE kb_answer_card_impact_bootstrap SET progressed_at=clock_timestamp()
+        WHERE run_id=1 AND EXISTS (SELECT 1 FROM postponed)
+    </update>
+
+    <!-- 只领取实时来源工作；存量卡片工作由独立初始化阶段处理。租约和接管代次取数据库时钟。 -->
+    <select id="claim" resultMap="claim" affectData="true" flushCache="true" useCache="false" timeout="5">
+        UPDATE kb_answer_card_impact_work work
+        SET owner_id=#{owner}, claim_token=work.claim_token+1,
+            takeovers=work.takeovers+CASE WHEN due.takeover THEN 1 ELSE 0 END,
+            due_at=clock_timestamp()+make_interval(secs=&gt;#{leaseSeconds})
+        FROM (SELECT candidate.id, (candidate.owner_id IS NOT NULL) AS takeover
+            FROM kb_answer_card_impact_work candidate
+            WHERE candidate.event_position IS NOT NULL AND candidate.finished_at IS NULL
+                AND candidate.due_at&lt;=clock_timestamp()
+            ORDER BY candidate.due_at,candidate.id LIMIT #{limit}
+            FOR UPDATE OF candidate SKIP LOCKED) due
+        WHERE work.id=due.id
+        RETURNING work.id AS work_id, work.event_position, work.after_revision_id, work.claim_token,
+            work.attempts, due.takeover
+    </select>
+
+    <!-- 每批开始重新校验领取者和代次并锁住唯一工作行。 -->
+    <select id="lockClaim" resultType="long" affectData="true" flushCache="true" useCache="false" timeout="5">
+        SELECT after_revision_id FROM kb_answer_card_impact_work
+        WHERE id=#{workId} AND event_position=#{eventPosition} AND owner_id=#{owner}
+            AND claim_token=#{claimToken} AND finished_at IS NULL AND due_at&gt;clock_timestamp()
+        FOR UPDATE
+    </select>
+
+    <select id="event" resultType="com.zhishiku.kb.app.domain.dto.answercard.AnswerCardImpactWork$SourceEvent"
+            useCache="false" timeout="5">
+        SELECT position AS event_position,document_id,version_id AS target_version_id,applicability,
+            CASE WHEN publication_id IS NULL THEN 'APPLICABILITY' ELSE 'PUBLICATION' END AS kind,occurred_at
+        FROM kb_answer_card_impact_event WHERE position=#{eventPosition}
+    </select>
+
+    <!-- 通过固定来源的文档、修订索引续页。已换版的旧修订只向已有待办补历史，未建单的纯历史不参与。 -->
+    <select id="candidates" resultType="com.zhishiku.kb.app.domain.dto.answercard.AnswerCardImpactWork$Candidate"
+            useCache="false" timeout="5">
+        SELECT c.id AS card_id,cs.revision_id AS base_revision_id
+        FROM kb_answer_card_impact_event e
+        JOIN kb_answer_card_source cs ON cs.document_id=e.document_id
+        JOIN kb_answer_card_revision r ON r.id=cs.revision_id
+        JOIN kb_answer_card c ON c.id=r.card_id
+        LEFT JOIN kb_answer_card_impact_task t ON t.base_revision_id=r.id AND t.card_id=c.id
+        LEFT JOIN kb_answer_card_impact_action lower_action
+            ON lower_action.kind='APPROVED' AND lower_action.revision_id=cs.revision_id
+        CROSS JOIN kb_answer_card_impact_bootstrap bootstrap
+        WHERE e.position=#{eventPosition} AND bootstrap.run_id=1 AND cs.revision_id&gt;#{afterRevisionId}
+            AND (c.published_revision_id=cs.revision_id OR t.id IS NOT NULL)
+            AND e.position&gt;COALESCE(lower_action.source_cut,bootstrap.cut)
+            AND (t.upper_cut IS NULL OR e.position&lt;=t.upper_cut)
+            AND ((e.publication_id IS NOT NULL AND e.version_id&lt;&gt;cs.version_id)
+                OR (e.correction_id IS NOT NULL AND e.version_id=cs.version_id
+                    AND e.applicability&gt;cs.applicability_version))
+        ORDER BY cs.revision_id LIMIT #{limit}
+    </select>
+
+    <!-- 调用方已持有 card 行锁；同一语句重读区间和当前发布指针，建单、明细与提醒位置同事务推进。 -->
+    <select id="merge" resultType="int" affectData="true" flushCache="true" useCache="false" timeout="5">
+        WITH event AS (
+            SELECT * FROM kb_answer_card_impact_event WHERE position=#{event.eventPosition}
+        ), eligible AS (
+            SELECT c.id AS card_id, cs.revision_id AS base_revision_id, cs.document_id,
+                e.version_id AS target_version_id, e.applicability, e.position, e.occurred_at,
+                CASE WHEN e.publication_id IS NULL THEN 'APPLICABILITY' ELSE 'PUBLICATION' END AS kind,
+                TRUE AS is_current
+            FROM kb_answer_card c
+            JOIN kb_answer_card_source cs ON cs.revision_id=c.published_revision_id
+            JOIN event e ON e.document_id=cs.document_id
+            LEFT JOIN kb_answer_card_impact_action lower_action
+                ON lower_action.kind='APPROVED' AND lower_action.revision_id=cs.revision_id
+            CROSS JOIN kb_answer_card_impact_bootstrap bootstrap
+            WHERE c.id=#{event.cardId} AND cs.revision_id=#{event.baseRevisionId}
+                AND bootstrap.run_id=1 AND e.position&gt;COALESCE(lower_action.source_cut,bootstrap.cut)
+                AND ((e.publication_id IS NOT NULL AND e.version_id&lt;&gt;cs.version_id)
+                    OR (e.correction_id IS NOT NULL AND e.version_id=cs.version_id
+                        AND e.applicability&gt;cs.applicability_version))
+            UNION
+            SELECT c.id AS card_id, cs.revision_id AS base_revision_id, cs.document_id,
+                e.version_id AS target_version_id, e.applicability, e.position, e.occurred_at,
+                CASE WHEN e.publication_id IS NULL THEN 'APPLICABILITY' ELSE 'PUBLICATION' END AS kind,
+                (t.completed_at IS NULL AND c.published_revision_id IS NOT DISTINCT FROM t.base_revision_id) AS is_current
+            FROM kb_answer_card_impact_task t
+            JOIN kb_answer_card c ON c.id=t.card_id
+            JOIN kb_answer_card_source cs ON cs.revision_id=t.base_revision_id
+            JOIN event e ON e.document_id=cs.document_id
+            LEFT JOIN kb_answer_card_impact_action lower_action
+                ON lower_action.kind='APPROVED' AND lower_action.revision_id=t.base_revision_id
+            CROSS JOIN kb_answer_card_impact_bootstrap bootstrap
+            WHERE c.id=#{event.cardId} AND t.base_revision_id=#{event.baseRevisionId}
+                AND bootstrap.run_id=1 AND e.position&gt;COALESCE(lower_action.source_cut,bootstrap.cut)
+                AND (t.upper_cut IS NULL OR e.position&lt;=t.upper_cut)
+                AND ((e.publication_id IS NOT NULL AND e.version_id&lt;&gt;cs.version_id)
+                    OR (e.correction_id IS NOT NULL AND e.version_id=cs.version_id
+                        AND e.applicability&gt;cs.applicability_version))
+        ), create_task AS (
+            INSERT INTO kb_answer_card_impact_task(card_id,base_revision_id,tenure,signal)
+            SELECT eligible.card_id,eligible.base_revision_id,
+                COALESCE((SELECT max(action.card_version) FROM kb_answer_card_impact_action action
+                    JOIN kb_answer_card_stewardship stewardship ON stewardship.card_id=action.card_id
+                    WHERE action.card_id=eligible.card_id AND action.kind='ASSIGNED'
+                        AND action.responsible_id=stewardship.responsible_user_id),0),
+                eligible.position
+            FROM eligible WHERE eligible.is_current
+                AND NOT EXISTS (SELECT 1 FROM kb_answer_card_impact_task task
+                    WHERE task.card_id=eligible.card_id AND task.base_revision_id=eligible.base_revision_id)
+            ON CONFLICT (base_revision_id) DO NOTHING
+            RETURNING id,card_id,base_revision_id,created_at
+        ), task_targets AS (
+            SELECT task.id,task.card_id,task.base_revision_id
+            FROM eligible JOIN kb_answer_card_impact_task task
+                ON task.card_id=eligible.card_id AND task.base_revision_id=eligible.base_revision_id
+            UNION
+            SELECT created.id,created.card_id,created.base_revision_id FROM create_task created
+        ), inserted_change AS (
+            INSERT INTO kb_answer_card_impact_change(task_id,base_revision_id,document_id,target_version_id,
+                applicability,kind,event_position,occurred_at)
+            SELECT task.id,eligible.base_revision_id,eligible.document_id,eligible.target_version_id,
+                eligible.applicability,eligible.kind,eligible.position,eligible.occurred_at
+            FROM eligible JOIN task_targets task
+                ON task.card_id=eligible.card_id AND task.base_revision_id=eligible.base_revision_id
+            ON CONFLICT (task_id,event_position) DO NOTHING
+            RETURNING id,task_id,occurred_at
+        ), created_history AS (
+            INSERT INTO kb_answer_card_impact_history(task_id,kind,occurred_at)
+            SELECT created.id,'CREATED',created.created_at FROM create_task created
+            ON CONFLICT DO NOTHING
+            RETURNING id
+        ), merged_history AS (
+            INSERT INTO kb_answer_card_impact_history(task_id,kind,change_id,occurred_at)
+            SELECT change.task_id,'MERGED',change.id,change.occurred_at FROM inserted_change change
+            ON CONFLICT DO NOTHING
+            RETURNING id
+        ), action_history AS (
+            INSERT INTO kb_answer_card_impact_history(task_id,kind,action_id,revision_id,review_id,occurred_at)
+            SELECT task.id,action.kind,action.id,action.revision_id,action.review_id,action.occurred_at
+            FROM task_targets task JOIN kb_answer_card_impact_action action
+                ON action.card_id=task.card_id AND action.base_revision_id=task.base_revision_id
+            JOIN event ON action.source_cut&gt;=event.position
+            WHERE action.kind IN ('DRAFT','IN_REVIEW','APPROVED','REJECTED','WITHDRAWN','ASSIGNED')
+            ON CONFLICT DO NOTHING
+            RETURNING id
+        ), bumped AS (
+            UPDATE kb_answer_card_impact_task task
+            SET signal=GREATEST(task.signal,#{event.eventPosition})
+            WHERE task.id IN (SELECT task_id FROM inserted_change) AND task.completed_at IS NULL
+            RETURNING task.id,task.card_id,task.tenure,task.signal,task.blocker
+        )
+        SELECT count(*)::integer FROM inserted_change
+    </select>
+
+    <!-- 独立语句读取刚建成的待办，按卡片、待办、提醒、已读行的顺序串行合并。 -->
+    <select id="queueReview" resultType="int" affectData="true" flushCache="true" useCache="false" timeout="5">
+        WITH task AS MATERIALIZED (
+            SELECT current.id,current.tenure,current.signal,stewardship.responsible_user_id AS recipient
+            FROM kb_answer_card_impact_task current
+            JOIN kb_answer_card_stewardship stewardship ON stewardship.card_id=current.card_id
+            WHERE current.card_id=#{cardId} AND current.base_revision_id=#{baseRevisionId}
+                AND current.completed_at IS NULL AND COALESCE(current.blocker,'') IN ('','NO_SOURCE')
+                AND (current.signal&gt;0 OR EXISTS (SELECT 1 FROM kb_answer_card_impact_delivery d
+                    WHERE d.task_id=current.id AND d.epoch=current.tenure AND d.kind='REVIEW'))
+            FOR UPDATE OF current
+        ), latest AS MATERIALIZED (
+            SELECT delivery.id,delivery.signal,delivery.status FROM task
+            JOIN kb_answer_card_impact_delivery delivery ON delivery.task_id=task.id
+                AND delivery.epoch=task.tenure AND delivery.recipient=task.recipient AND delivery.kind='REVIEW'
+            ORDER BY delivery.signal DESC,delivery.created_at DESC,delivery.id DESC LIMIT 1 FOR UPDATE OF delivery
+        ), notice AS MATERIALIZED (
+            SELECT notification.read_at,notification.impact_read_cut FROM latest
+            JOIN kb_user_notification notification ON notification.impact_delivery_id=latest.id
+            FOR UPDATE OF notification
+        ), merged AS (
+            UPDATE kb_answer_card_impact_delivery delivery
+            SET signal=GREATEST(delivery.signal,task.signal),
+                status=CASE WHEN delivery.status='SUPPRESSED' THEN 'PENDING' ELSE delivery.status END,
+                next_attempt_at=CASE WHEN delivery.status='SUPPRESSED' THEN clock_timestamp() ELSE delivery.next_attempt_at END
+            FROM latest,task
+            WHERE delivery.id=latest.id AND (latest.status='SUPPRESSED' OR latest.signal&lt;task.signal)
+                AND (latest.status IN ('PENDING','SUPPRESSED')
+                OR EXISTS (SELECT 1 FROM notice WHERE read_at IS NULL OR task.signal&lt;=impact_read_cut))
+            RETURNING delivery.id
+        ), inserted AS (
+            INSERT INTO kb_answer_card_impact_delivery(recipient,kind,task_id,epoch,signal)
+            SELECT task.recipient,'REVIEW',task.id,task.tenure,task.signal FROM task
+            WHERE NOT EXISTS (SELECT 1 FROM latest)
+                OR (task.signal&gt;(SELECT signal FROM latest)
+                    AND NOT EXISTS (SELECT 1 FROM merged))
+            ON CONFLICT DO NOTHING
+            RETURNING id
+        )
+        SELECT ((SELECT count(*) FROM merged)+(SELECT count(*) FROM inserted))::integer
+    </select>
+
+    <!-- 游标和明细在同一调用事务内推进；未满一批时结案，满批后保留租约等待后续页。 -->
+    <update id="advance" timeout="5">
+        UPDATE kb_answer_card_impact_work
+        SET after_revision_id=#{afterRevisionId},
+            finished_at=CASE WHEN #{finished} THEN clock_timestamp() ELSE NULL END,
+            owner_id=CASE WHEN #{finished} THEN NULL ELSE owner_id END,
+            due_at=CASE WHEN #{finished} THEN clock_timestamp()
+                ELSE clock_timestamp()+make_interval(secs=&gt;#{leaseSeconds}) END,
+            attempts=0,error_class=NULL
+        WHERE id=#{workId} AND owner_id=#{owner} AND claim_token=#{claimToken}
+            AND finished_at IS NULL AND due_at&gt;clock_timestamp()
+    </update>
+
+    <update id="release" timeout="5">
+        UPDATE kb_answer_card_impact_work
+        SET owner_id=NULL,due_at=clock_timestamp()
+        WHERE id=#{workId} AND owner_id=#{owner} AND claim_token=#{claimToken}
+            AND finished_at IS NULL AND due_at&gt;clock_timestamp()
+    </update>
+
+    <!-- 失败只归还仍由本执行持有的工作，旧代次不能覆盖接管者。 -->
+    <update id="postpone" timeout="5">
+        UPDATE kb_answer_card_impact_work
+        SET owner_id=NULL, attempts=attempts+1,error_class='ANALYSIS_FAILED',
+            due_at=clock_timestamp()+make_interval(secs=&gt;#{delaySeconds})
+        WHERE id=#{workId} AND owner_id=#{owner} AND claim_token=#{claimToken}
+            AND finished_at IS NULL AND due_at&gt;clock_timestamp()
+    </update>
+</mapper>

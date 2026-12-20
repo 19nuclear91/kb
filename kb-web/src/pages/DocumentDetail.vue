@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
+import { computed, defineAsyncComponent, onScopeDispose, ref, shallowRef, watch } from 'vue';
 import { ElButton, ElSpace, ElTable, ElTableColumn, ElTag } from 'element-plus';
 import { RouterLink } from 'vue-router';
 import VersionPreview from '../office/VersionPreview.vue';
@@ -33,6 +33,8 @@ import { useValidityBatch } from '../validity/useValidityBatch';
 import UploadDialog from '../documents/UploadDialog.vue';
 import type { Capabilities, DocumentSummary, UploadResult, Version } from '../types';
 
+const ImpactList = defineAsyncComponent({ loader: () => import('../answerCards/ImpactList.vue'),
+  errorComponent: { render: () => '变更影响区域加载失败，请刷新后重试。' } });
 const props = defineProps<{ documentId: string; onDelete: () => Promise<void>; onInvalidate: (unavailable?: boolean) => void }>();
 const auth = useSession(), documents = useDocumentOperations(), adminAccess = useAdminAccess();
 const factsRevision = ref(0), factsKey = computed(() => `${props.documentId}/${factsRevision.value}`);
@@ -92,6 +94,14 @@ const receiveStatus = computed(() => {
 const currentStatus = computed(() => versionStatus.value?.key === versionKey.value && versionStatus.value.value.state.documentId === props.documentId
   && versionStatus.value.value.state.versionId === versionId.value ? versionStatus.value.value : undefined);
 const canRead = computed(() => currentStatus.value?.capabilities.canRead === true);
+const hasCardPermission = computed(() => adminAccess.has(perm.answerCardWrite) || adminAccess.has(perm.answerCardReview));
+const publicationStatus = computed(() => {
+  const evidence = currentStatus.value?.state.publicationEvidence;
+  return evidence === 'PUBLISHED' || evidence === 'OBSERVED_CURRENT';
+});
+const canCheckImpact = computed(() => !!versionId.value && canRead.value && hasCardPermission.value && publicationStatus.value);
+const impactsOpen = ref(false);
+watch([versionKey, canCheckImpact, () => auth.state.epoch], () => { impactsOpen.value = false; }, { flush: 'sync' });
 const factsLoading = computed(() => query.loading || capabilities.loading);
 const canUploadVersion = computed(() => !!detail.value && capabilities.data?.canUploadVersion === true && !factsLoading.value);
 function refreshFacts() {
@@ -204,6 +214,7 @@ function uploaded(result: UploadResult) {
         <DownloadButton v-if="versionId" :key="versionKey" :path="`${path}/download`" :name="version?.fileName ?? detail.title" :disabled="!capabilities.data?.canDownload || !canRead || !currentStatus?.capabilities.canDownload" @denied="downloadDenied" />
         <ElButton :loading="busy" :disabled="documents.state.exclusive || !capabilities.data?.canRetry || !version || !retryable(version)" @click="retry">重试失败解析</ElButton>
         <ElButton type="danger" plain :disabled="documents.state.exclusive || !canDelete(capabilities.data)" @click="onDelete()">删除文档</ElButton>
+        <ElButton v-if="canCheckImpact" type="primary" plain @click="impactsOpen = !impactsOpen">{{ impactsOpen ? '收起变更影响' : '查看变更影响' }}</ElButton>
       </ElSpace>
       <KbAlert v-if="capabilities.error" style="margin-top: 16px" type="warning" title="操作资格暂不可确认，相关操作已禁用。" />
       <KbAlert v-if="error" style="margin-top: 16px" type="error" :title="error" />
@@ -216,6 +227,7 @@ function uploaded(result: UploadResult) {
       <ProgressCard v-if="canRead" :key="`progress:${documentId}/${versionId}/${revision}`" :document-id="documentId" :version-id="versionId" :revision="revision" @denied="loseVersion" />
       <VersionComments :key="`${documentId}/${versionId}`" :document-id="documentId" :version-id="versionId" :status="currentStatus" />
     </template>
+      <ImpactList v-if="impactsOpen && canCheckImpact && versionId" :key="`${props.documentId}/${versionId}/${versionKey}`" :document-id="props.documentId" :version-id="versionId" />
     <p v-else>默认读取当前发布版本；查看候选时请从可见版本列表明确选择。</p>
     <section class="panel"><h2>版本历史</h2><CompareSelector :document-id="documentId" :versions="versions" :target-id="versionId" :note="note" /><ElTable row-key="id" :data="versions">
       <ElTableColumn label="版本"><template #default="{ row }"><ElButton link type="primary" @click="select(row as Version)">v{{ row.versionNo }}{{ row.current ? ' · 当前发布' : '' }}</ElButton></template></ElTableColumn>

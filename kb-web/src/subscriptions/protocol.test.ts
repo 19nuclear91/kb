@@ -36,7 +36,7 @@ it('通知新契约同时读取新旧类型，非法条目整页失败', async (
   let invalid = false;
   const { session, transport } = await ready(() => response(page([{ ...item, target: invalid ? { ...item.target, secret: 'x' } : item.target }])));
   expect((await notificationPage(session, null, new AbortController().signal)).items).toHaveLength(1);
-  expect(new Headers(transport.mock.calls[0]?.[1]?.headers).get('X-Kb-Notification-Contract')).toBe('KNOWLEDGE_SUBSCRIPTIONS_V1');
+  expect(new Headers(transport.mock.calls[0]?.[1]?.headers).get('X-Kb-Notification-Contract')).toBe('DOCUMENT_CHANGE_IMPACT_V1');
   invalid = true; await expect(notificationPage(session, null, new AbortController().signal)).rejects.toMatchObject({ status: 503 });
 });
 it('安全返回路径只接受知识页面固定路由，日期只接受真实周一', () => {

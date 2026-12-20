@@ -55,7 +55,7 @@ function jsonBody(value: unknown, limit = 131072): Pick<RequestInit, 'body' | 'h
   if (!body || utf8.encode(body).length > limit) throw new CardError(413);
   return { body, headers: { 'Content-Type': 'application/json' } };
 }
-async function read(response: Response, maximum: number): Promise<unknown> {
+export async function readCardResponse(response: Response, maximum: number): Promise<unknown> {
   if (response.headers.get('X-Answer-Card-Version') !== '1' || response.headers.get('Cache-Control') !== 'no-store'
       || !response.headers.get('Content-Type')?.includes('application/json') || !response.body) {
     await response.body?.cancel().catch(() => {}); throw new CardError(503);
@@ -86,7 +86,7 @@ async function call<T>(session: Session, path: string, options: RequestInit, dec
   if (!response.ok) { await response.body?.cancel().catch(() => {}); throw new CardError(response.status); }
   try {
     if (response.status !== 200) throw new CardError(503);
-    const result = decode(await read(response, maximum));
+    const result = decode(await readCardResponse(response, maximum));
     if (stale()) throw new DOMException('请求已停止', 'AbortError');
     return result;
   } catch (error) {

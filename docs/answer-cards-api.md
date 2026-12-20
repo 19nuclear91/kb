@@ -1,5 +1,7 @@
 # 标准答案卡 API
 
+文档依据变更复核使用独立的 `/api/answer-cards/impacts/**` 只读接口和响应模型，不改变本页既有卡片命令、浏览、详情或工作区协议。影响接口与权限边界见[文档变更影响 API](document-change-impact-api.md)；F-12 已完成离线回归，V50 未执行。
+
 所有路径以 `/api/answer-cards` 开头。身份从当前已验证会话与认证代次取得，必须完成要求的改密。所有成功与失败响应均 `Cache-Control: no-store`。成功由实际app业务端点声明 `X-Answer-Card-Version: 1`，网关不补此头；客户端缺头或结构损坏应判为不可用。
 
 成功为 `R<T>`：`code:200`、`message:"ok"`、具名 `data`，以及统一包装可能序列化的 `ok:true`。失败使用HTTP状态和固定安全消息，不回显正文、查询、来源或底层异常。字段精确定义见 `AnswerCardRequests` 与 `AnswerCardViews` 的OpenAPI注解。
