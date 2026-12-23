@@ -3,6 +3,9 @@ package com.zhishiku.kb.worker.parse;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhishiku.kb.worker.parse.model.DocumentBlock;
 import com.zhishiku.kb.worker.parse.model.ParseTask;
+import com.zhishiku.kb.worker.parse.model.SourceLocation;
+import com.zhishiku.kb.worker.parse.model.TableCell;
+import com.zhishiku.kb.worker.parse.model.TableStructure;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -40,8 +43,12 @@ class VersionSnapshotWriterTest {
                 null, null, null, null, null, 17L, "key", "a.txt", 100L, "text/plain",
                 claimed.embeddingProfileId(), claimed.embeddingFingerprint(), claimed.embeddingEpoch(), claimed.claimToken());
         var cells = List.of(List.of("\t\"\\😀", "长".repeat(3000)));
+        var structure = new TableStructure(1, 2, List.of(new TableCell(
+                "cell-0", 0, 0, 1, 2, "标题", new SourceLocation(2, null,
+                null, 5, 9, "#/tables/0/data/0/0"))));
         var parsed = new ParsePipeline.ParsedDocument(List.of(), "parser", "7", true, List.of(), null,
-                List.of(new DocumentBlock(DocumentBlock.Kind.TABLE, "😀正文", 1, "标题", null, cells)));
+                List.of(new DocumentBlock(DocumentBlock.Kind.TABLE, "😀正文", 1, "标题", null,
+                        cells, structure)));
         when(jdbc.update(contains("INSERT INTO"), any(Object[].class))).thenReturn(1);
         var ps = mock(PreparedStatement.class);
         when(jdbc.batchUpdate(anyString(), ArgumentMatchers.<List<Integer>>any(), anyInt(),
@@ -61,5 +68,6 @@ class VersionSnapshotWriterTest {
         order.verify(jdbc).batchUpdate(anyString(), ArgumentMatchers.<List<Integer>>any(), anyInt(), any());
         verify(ps).setInt(2, 0);
         verify(ps).setString(12, new ObjectMapper().writeValueAsString(cells));
+        verify(ps).setString(13, new ObjectMapper().writeValueAsString(structure));
     }
 }

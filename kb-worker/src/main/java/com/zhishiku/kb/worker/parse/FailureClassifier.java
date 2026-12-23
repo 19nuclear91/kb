@@ -36,6 +36,11 @@ public final class FailureClassifier {
         if (error instanceof LeaseLostException) {
             return new Classification(null, "LEASE_LOST", "解析任务租约已失守", true);
         }
+        if (error instanceof DoclingException docling) {
+            return classification(docling.retryable()
+                            ? FailureClass.RETRYABLE : FailureClass.PERMANENT,
+                    docling.code(), docling);
+        }
         if (error instanceof ParseFailureException) {
             return classification(FailureClass.PERMANENT, "PARSER_ERROR", error);
         }

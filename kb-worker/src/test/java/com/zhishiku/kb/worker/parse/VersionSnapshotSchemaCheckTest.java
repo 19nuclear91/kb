@@ -17,6 +17,8 @@ class VersionSnapshotSchemaCheckTest {
     void startsOnlyWhenBothTablesExist() {
         var jdbc = mock(JdbcTemplate.class);
         when(jdbc.queryForObject(anyString(), eq(Boolean.class), anyString())).thenReturn(true);
+        when(jdbc.queryForObject(anyString(), eq(Boolean.class),
+                eq("kb_document_version_block"), eq("table_structure"))).thenReturn(true);
         assertThatCode(new VersionSnapshotSchemaCheck(jdbc)::afterPropertiesSet).doesNotThrowAnyException();
         for (String missing : List.of("kb_document_version_snapshot", "kb_document_version_block")) {
             when(jdbc.queryForObject(anyString(), eq(Boolean.class), anyString())).thenReturn(true);

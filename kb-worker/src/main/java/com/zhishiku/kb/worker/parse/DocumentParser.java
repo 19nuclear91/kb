@@ -1,5 +1,6 @@
 package com.zhishiku.kb.worker.parse;
 
+import com.zhishiku.kb.common.embedding.CallBudget;
 import com.zhishiku.kb.worker.parse.model.ParseIssue;
 import com.zhishiku.kb.worker.parse.model.ParsedDocument;
 
@@ -37,5 +38,13 @@ public interface DocumentParser {
                     "EMPTY_CONTENT", "解析结果不包含可索引内容", null));
         }
         return result;
+    }
+
+    /**
+     * 带流水线预算的解析入口；旧解析器沿用不带预算的默认实现。
+     */
+    default ParsedDocument parseDocument(InputStream input, String fileName, String mimeType,
+                                         int maxExtractedChars, CallBudget budget) throws Exception {
+        return parseDocument(input, fileName, mimeType, maxExtractedChars);
     }
 }

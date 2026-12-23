@@ -5,9 +5,12 @@ import com.zhishiku.kb.common.embedding.EmbeddingRole;
 import com.zhishiku.kb.common.review.CollaborationEvent;
 import com.zhishiku.kb.common.review.CollaborationKind;
 import com.zhishiku.kb.worker.embedding.mapper.EmbeddingStateMapper;
+import com.zhishiku.kb.worker.parse.model.DocumentBlock;
 import com.zhishiku.kb.worker.parse.model.ParseIssue;
 import com.zhishiku.kb.worker.parse.model.ParseTask;
 import com.zhishiku.kb.worker.parse.model.SourceLocation;
+import com.zhishiku.kb.worker.parse.model.TableCell;
+import com.zhishiku.kb.worker.parse.model.TableStructure;
 import com.zhishiku.kb.worker.parse.model.IndexPublicationCommit;
 import com.zhishiku.kb.worker.parse.mapper.VersionPublicationMapper;
 import com.zhishiku.kb.worker.parse.mapper.ReviewFactMapper;
@@ -313,8 +316,8 @@ public class ChunkPublisher {
         return value.length() <= max ? value : value.substring(0, max);
     }
 
-    private static String structureMetadata(ParsePipeline.IndexedChunk chunk) {
-        if (chunk.tableCells().isEmpty()) return null;
+    static String structureMetadata(ParsePipeline.IndexedChunk chunk) {
+        if (chunk.tableCells().isEmpty() && chunk.tableStructure() == null) return null;
         StringBuilder json = new StringBuilder("{\"tableCells\":[");
         int rows = 0;
         for (List<String> row : chunk.tableCells()) {
@@ -329,7 +332,49 @@ public class ChunkPublisher {
                 return "{\"truncated\":true,\"kind\":\"" + chunk.kind().name() + "\"}";
             }
         }
-        return json.append("],\"kind\":\"").append(chunk.kind().name()).append("\"}").toString();
+        json.append("],\"kind\":\"").append(chunk.kind().name()).append('"');
+        appendTableStructure(json, chunk.tableStructure(), chunk.kind());
+        return json.append('}').toString();
+    }
+
+    private static void appendTableStructure(StringBuilder json, TableStructure structure,
+                                             DocumentBlock.Kind kind) {
+        if (structure == null) return;
+        json.append(",\"tableStructure\":{\"rowCount\":").append(structure.rowCount())
+                .append(",\"columnCount\":").append(structure.columnCount())
+                .append(",\"cells\":[");
+        for (int i = 0; i < structure.cells().size(); i++) {
+            if (i > 0) json.append(',');
+            TableCell cell = structure.cells().get(i);
+            json.append("{\"cellId\":").append(jsonString(cell.cellId()))
+                    .append(",\"rowIndex\":").append(cell.rowIndex())
+                    .append(",\"columnIndex\":").append(cell.columnIndex())
+                    .append(",\"rowSpan\":").append(cell.rowSpan())
+                    .append(",\"columnSpan\":").append(cell.columnSpan())
+                    .append(",\"text\":").append(jsonString(bounded(cell.text(), 2048)))
+                    .append(",\"source\":{")
+                    .append("\"pageNo\":").append(jsonNumber(cell.source().pageNo()))
+                    .append(",\"lineStart\":").append(jsonNumber(cell.source().lineStart()))
+                    .append(",\"lineEnd\":").append(jsonNumber(cell.source().lineEnd()))
+                    .append(",\"charStart\":").append(jsonNumber(cell.source().charStart()))
+                    .append(",\"charEnd\":").append(jsonNumber(cell.source().charEnd()))
+                    .append(",\"locator\":")
+                    .append(jsonString(bounded(cell.source().locator(), 1024))).append("}}");
+            if (json.length() > 64000) {
+                json.setLength(0);
+                json.append("{\"truncated\":true,\"kind\":\"").append(kind.name()).append('"');
+                return;
+            }
+        }
+        json.append("]}");
+    }
+
+    private static String jsonString(String value) {
+        return value == null ? "null" : "\"" + jsonEscape(value) + "\"";
+    }
+
+    private static String jsonNumber(Integer value) {
+        return value == null ? "null" : value.toString();
     }
 
     private static String jsonEscape(String value) {

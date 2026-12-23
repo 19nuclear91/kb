@@ -3,6 +3,8 @@ package com.zhishiku.kb.worker.parse;
 import com.zhishiku.kb.worker.parse.model.DocumentBlock;
 import com.zhishiku.kb.worker.parse.model.ParsedDocument;
 import com.zhishiku.kb.worker.parse.model.SourceLocation;
+import com.zhishiku.kb.worker.parse.model.TableCell;
+import com.zhishiku.kb.worker.parse.model.TableStructure;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -25,7 +27,8 @@ public final class TextChunker {
     public record Chunk(String content, Integer pageNo, String headingPath,
                         SourceLocation source,
                         List<DocumentBlock.Kind> structureTypes,
-                        List<List<String>> tableCells) {
+                         List<List<String>> tableCells,
+                         TableStructure tableStructure) {
         public Chunk(String content, Integer pageNo, String headingPath) {
             this(content, pageNo, headingPath, SourceLocation.unknown());
         }
@@ -33,7 +36,7 @@ public final class TextChunker {
         public Chunk(String content, Integer pageNo, String headingPath,
                      SourceLocation source) {
             this(content, pageNo, headingPath, source,
-                    List.of(DocumentBlock.Kind.UNKNOWN), List.of());
+                    List.of(DocumentBlock.Kind.UNKNOWN), List.of(), null);
         }
 
         public Chunk {
@@ -44,6 +47,7 @@ public final class TextChunker {
                     .map(row -> row == null ? List.<String>of() : row.stream()
                             .map(cell -> cell == null ? "" : cell).toList())
                     .toList();
+            if (!structureTypes.contains(DocumentBlock.Kind.TABLE)) tableStructure = null;
             source = source == null ? SourceLocation.unknown() : source;
         }
 
@@ -105,10 +109,11 @@ public final class TextChunker {
                         .distinct().toList();
                 List<List<String>> tableCells = covered.stream()
                         .flatMap(item -> item.tableCells().stream()).toList();
+                TableStructure tableStructure = combineTableStructures(covered);
                 result.add(new Chunk(content,
                         first == null ? null : first.block().pageNo(),
                         first == null ? null : first.block().headingPath(),
-                        sourceRange(first, last), structureTypes, tableCells));
+                        sourceRange(first, last), structureTypes, tableCells, tableStructure));
             }
             if (end >= text.length()) break;
             int next = Math.max(start + 1, end - overlap);
@@ -121,10 +126,13 @@ public final class TextChunker {
     private Rendered render(ParsedDocument document) {
         StringBuilder text = new StringBuilder();
         List<RenderedBlock> blocks = new ArrayList<>();
-        for (DocumentBlock block : document.blocks()) {
+        for (int blockIndex = 0; blockIndex < document.blocks().size(); blockIndex++) {
+            DocumentBlock block = document.blocks().get(blockIndex);
             String content = normalize(block.text());
             if (content.isBlank()) continue;
             List<String> segments = tableSegments(block, content);
+            String tableId = block.kind() != DocumentBlock.Kind.TABLE ? null
+                    : block.source().locator() == null ? "table-" + blockIndex : block.source().locator();
             for (int segmentIndex = 0; segmentIndex < segments.size(); segmentIndex++) {
                 String segment = segments.get(segmentIndex);
                 if (segment.isBlank()) continue;
@@ -135,7 +143,16 @@ public final class TextChunker {
                         ? List.of(block.tableCells().get(Math.min(segmentIndex,
                         block.tableCells().size() - 1)))
                         : block.tableCells();
-                blocks.add(new RenderedBlock(start, text.length(), block, cells));
+                TableStructure tableStructure = block.tableStructure();
+                if (segments.size() > 1 && tableStructure != null) {
+                    int rowIndex = segmentIndex;
+                    List<TableCell> rowCells = tableStructure.cells().stream()
+                            .filter(cell -> cell.rowIndex() == rowIndex).toList();
+                    tableStructure = new TableStructure(tableStructure.rowCount(),
+                            tableStructure.columnCount(), rowCells);
+                }
+                blocks.add(new RenderedBlock(start, text.length(), block, cells,
+                        tableStructure, tableId));
             }
         }
         return new Rendered(text.toString(), blocks);
@@ -156,6 +173,24 @@ public final class TextChunker {
         SourceLocation start = first.block().source();
         SourceLocation end = last == null ? start : last.block().source();
         return start.withEnd(end);
+    }
+
+    private static TableStructure combineTableStructures(List<RenderedBlock> covered) {
+        RenderedBlock first = covered.stream()
+                .filter(item -> item.tableStructure() != null)
+                .findFirst().orElse(null);
+        if (first == null) {
+            return null;
+        }
+        List<TableCell> cells = covered.stream()
+                .filter(item -> first.tableId().equals(item.tableId()))
+                .map(RenderedBlock::tableStructure)
+                .filter(java.util.Objects::nonNull)
+                .flatMap(structure -> structure.cells().stream())
+                .distinct()
+                .toList();
+        return new TableStructure(first.tableStructure().rowCount(),
+                first.tableStructure().columnCount(), cells);
     }
 
     private static int leadingWhitespace(String text, int start, int end) {
@@ -217,7 +252,9 @@ public final class TextChunker {
      * @param tableCells 表格块渲染出的单元格；非表格块为空
      */
     private record RenderedBlock(int start, int end, DocumentBlock block,
-                                 List<List<String>> tableCells) {
+                                  List<List<String>> tableCells,
+                                  TableStructure tableStructure,
+                                  String tableId) {
         private DocumentBlock.Kind kind() {
             return block.kind();
         }

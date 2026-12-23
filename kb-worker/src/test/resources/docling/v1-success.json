@@ -1,0 +1,45 @@
+{
+  "document": {
+    "json_content": {
+      "schema_name": "DoclingDocument",
+      "version": "1.8.0",
+      "name": "protocol-fixture",
+      "body": {
+        "self_ref": "#/body",
+        "children": [
+          {
+            "$ref": "#/texts/0"
+          }
+        ]
+      },
+      "texts": [
+        {
+          "self_ref": "#/texts/0",
+          "label": "text",
+          "text": "fixture",
+          "prov": [
+            {
+              "page_no": 1,
+              "bbox": {
+                "l": 10.0,
+                "t": 20.0,
+                "r": 80.0,
+                "b": 30.0,
+                "coord_origin": "BOTTOMLEFT"
+              },
+              "charspan": [
+                0,
+                7
+              ]
+            }
+          ]
+        }
+      ],
+      "tables": []
+    }
+  },
+  "status": "success",
+  "processing_time": 0.01,
+  "timings": {},
+  "errors": []
+}

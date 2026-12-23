@@ -28,6 +28,7 @@
             <arg column="char_end" javaType="java.lang.Integer"/>
             <arg column="locator" javaType="string"/>
             <arg column="table_cells" javaType="string"/>
+            <arg column="table_structure" javaType="string"/>
         </constructor>
     </resultMap>
     <select id="headers" resultMap="header" timeout="3" useCache="false" flushCache="true">
@@ -45,7 +46,7 @@
     </select>
     <select id="blocks" resultMap="block" timeout="3" useCache="false" flushCache="true">
         SELECT block_idx, kind, text, heading_path, page_no, line_start, line_end, char_start, char_end,
-            locator, table_cells::text AS table_cells
+            locator, table_cells::text AS table_cells, table_structure::text AS table_structure
         FROM kb_document_version_block WHERE version_id = #{versionId} ORDER BY block_idx
     </select>
 </mapper>

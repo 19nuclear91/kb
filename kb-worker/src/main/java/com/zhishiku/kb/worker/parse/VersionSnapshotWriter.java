@@ -42,8 +42,8 @@ public class VersionSnapshotWriter {
         int[][] counts = jdbc.batchUpdate("""
                 INSERT INTO kb_document_version_block
                     (version_id, block_idx, kind, text, heading_path, page_no, line_start, line_end,
-                     char_start, char_end, locator, table_cells)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+                     char_start, char_end, locator, table_cells, table_structure)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)
                 """, IntStream.range(0, parsed.blocks().size()).boxed().toList(), parsed.blocks().size(),
                 (ps, index) -> {
                     DocumentBlock block = parsed.blocks().get(index);
@@ -59,6 +59,7 @@ public class VersionSnapshotWriter {
                     ps.setObject(10, block.source().charEnd());
                     ps.setString(11, block.source().locator());
                     ps.setString(12, cells(block));
+                    ps.setString(13, structure(block));
                 });
         if (counts == null || Arrays.stream(counts).flatMapToInt(Arrays::stream).count() != parsed.blocks().size()
                 || Arrays.stream(counts).flatMapToInt(Arrays::stream)
@@ -75,6 +76,17 @@ public class VersionSnapshotWriter {
             return json.writeValueAsString(block.tableCells());
         } catch (JsonProcessingException failure) {
             throw new IllegalStateException("Snapshot cells could not be encoded");
+        }
+    }
+
+    private String structure(DocumentBlock block) {
+        if (block.tableStructure() == null) {
+            return null;
+        }
+        try {
+            return json.writeValueAsString(block.tableStructure());
+        } catch (JsonProcessingException failure) {
+            throw new IllegalStateException("Snapshot table structure could not be encoded");
         }
     }
 }

@@ -49,9 +49,9 @@ E-02/E-03 等工程建议独立立项。F-01、F-02、F-03、F-06 的真实数�
 
 ### E-01 第三方文档解析适配器
 
-- **现状与价值**：缺少第三方 `DocumentParser` 实现时 Worker 暂停领取普通解析任务。接入后才能形成真实上传、解析、分块和索引闭环。
-- **最小交付**：实现选定供应商的 Spring Bean；转换为统一 `ParsedDocument`，保留标题路径、表格、真实来源坐标、解析器版本、截断及质量问题；补齐认证、限额、超时、取消与失败分类。
-- **依赖与待决策**：解析供应商、API 契约、支持格式和真实样本；app / Worker 的 Embedding profile 一致且完成首次激活。TXT/Markdown 同样通过第三方抽取，不恢复本地解析引擎。
+- **现状与价值**：已实现 Docling Serve v1.43.0 `DocumentParser` 适配器；未配置外部服务时 Worker 仍暂停领取普通解析任务。真实服务部署后才能完成真实上传、解析、分块和索引闭环。
+- **最小交付**：已实现选定供应商的 Spring Bean；转换为统一 `ParsedDocument`，保留标题路径、表格、来源坐标、解析器版本、截断及质量问题；已补齐认证、限额、超时、取消与失败分类。真实服务联调和文档质量评估待单独执行。
+- **依赖与待决策**：Docling Serve v1.43.0 服务地址、API Key、镜像 digest 和真实样本由部署环境提供；app / Worker 的 Embedding profile 仍需一致且完成首次激活。TXT/Markdown 同样通过第三方抽取，不恢复本地解析引擎。
 - **安全与验收**：隔离出站客户端与凭据，不向供应商传播用户令牌、内部签名或追踪头；错误不保存原件正文或远程错误体。验证远程异常、失租、取消和迟到结果不能发布。
 - **涉及与依据**：`kb-worker`；[第三方解析接入](third-party-document-parsing.md)、[Embedding 初始化与重建](embedding-rebuild-operations.md)。
 

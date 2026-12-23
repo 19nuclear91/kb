@@ -4,6 +4,17 @@ spring:
     username: ${KB_DB_USERNAME:kb}
     password: ${KB_DB_PASSWORD:kb_dev_pwd}
 kb:
+  worker:
+    docling:
+      # Docling Serve v1.43.0；未配置时 Worker 保持解析不可用并暂停领取。
+      base-url: ${KB_WORKER_DOCLING_BASE_URL:}
+      api-key: ${KB_WORKER_DOCLING_API_KEY:}
+      connect-timeout-seconds: ${KB_WORKER_DOCLING_CONNECT_TIMEOUT_SECONDS:10}
+      read-timeout-seconds: ${KB_WORKER_DOCLING_READ_TIMEOUT_SECONDS:900}
+      max-request-bytes: ${KB_WORKER_DOCLING_MAX_REQUEST_BYTES:52428800}
+      max-response-bytes: ${KB_WORKER_DOCLING_MAX_RESPONSE_BYTES:33554432}
+      max-json-depth: ${KB_WORKER_DOCLING_MAX_JSON_DEPTH:64}
+      parser-version: ${KB_WORKER_DOCLING_PARSER_VERSION:1.43.0}
   embedding:
     profiles:
       - profile:

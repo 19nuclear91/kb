@@ -60,6 +60,15 @@ kb:
     task-timeout-seconds: ${KB_TASK_TIMEOUT_SECONDS:900}
     # 原件内容抽取仅通过第三方 DocumentParser 适配器完成。
     # 未提供适配器时暂停领取解析任务；不配置本地解析引擎。
+    docling:
+      base-url: ${KB_WORKER_DOCLING_BASE_URL:}
+      api-key: ${KB_WORKER_DOCLING_API_KEY:}
+      connect-timeout-seconds: ${KB_WORKER_DOCLING_CONNECT_TIMEOUT_SECONDS:10}
+      read-timeout-seconds: ${KB_WORKER_DOCLING_READ_TIMEOUT_SECONDS:900}
+      max-request-bytes: ${KB_WORKER_DOCLING_MAX_REQUEST_BYTES:52428800}
+      max-response-bytes: ${KB_WORKER_DOCLING_MAX_RESPONSE_BYTES:33554432}
+      max-json-depth: ${KB_WORKER_DOCLING_MAX_JSON_DEPTH:64}
+      parser-version: ${KB_WORKER_DOCLING_PARSER_VERSION:1.43.0}
     # 可重试失败的指数退避：30s、60s、120s...，最多 15 分钟，抖动 20%。
     retry-base-delay-ms: ${KB_RETRY_BASE_DELAY_MS:30000}
     retry-max-delay-ms: ${KB_RETRY_MAX_DELAY_MS:900000}
@@ -100,8 +109,8 @@ management:
 # 本模块当前状态：
 #
 # 已实现：任务领取（SKIP LOCKED）、租约续期、失败重试、超限巡检，
-#         S3 原件下载、第三方解析接口 → 统一中间模型、结构化分块、embedding 和事务性幂等发布。
-# 第三方解析适配器尚未提供，缺省不领取解析任务，健康检查显示解析不可用。
+#         S3 原件下载、Docling Serve v1.43.0 解析适配器、结构化分块、embedding 和事务性幂等发布。
+# Docling 地址或 API Key 未配置时，暂停领取解析任务，健康检查显示解析不可用。
 #
 # embedding 必须提供显式 kb.embedding.profiles 清单；dev 配置仅用于开发。
 # 生产部署配置见 docs/embedding-rebuild-operations.md，不支持跨维度切换。

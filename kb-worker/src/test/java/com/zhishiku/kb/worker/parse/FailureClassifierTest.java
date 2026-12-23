@@ -38,6 +38,20 @@ class FailureClassifierTest {
     }
 
     @Test
+    void classifiesDoclingHttpAndProtocolFailures() {
+        var temporary = classifier.classify(
+                new DoclingException("REMOTE_UNAVAILABLE", "Docling unavailable", 503, true));
+        var authentication = classifier.classify(
+                new DoclingException("REMOTE_CLIENT_ERROR", "Docling rejected request", 401, false));
+        var protocol = classifier.classify(
+                new DoclingException("INVALID_RESPONSE", "Docling response invalid", null, false));
+
+        assertThat(temporary.failureClass()).isEqualTo(FailureClassifier.FailureClass.RETRYABLE);
+        assertThat(authentication.failureClass()).isEqualTo(FailureClassifier.FailureClass.PERMANENT);
+        assertThat(protocol.failureClass()).isEqualTo(FailureClassifier.FailureClass.PERMANENT);
+    }
+
+    @Test
     void treatsLeaseLossAsControlFlowAndRedactsSummary() {
         FailureClassifier.Classification lease = classifier.classify(new LeaseLostException());
         FailureClassifier.Classification redacted = classifier.classify(

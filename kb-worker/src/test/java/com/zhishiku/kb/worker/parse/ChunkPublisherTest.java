@@ -1,10 +1,13 @@
 package com.zhishiku.kb.worker.parse;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhishiku.kb.worker.embedding.mapper.EmbeddingStateMapper;
 import com.zhishiku.kb.worker.parse.model.DocumentBlock;
 import com.zhishiku.kb.worker.parse.model.ParseIssue;
 import com.zhishiku.kb.worker.parse.model.ParseTask;
 import com.zhishiku.kb.worker.parse.model.SourceLocation;
+import com.zhishiku.kb.worker.parse.model.TableCell;
+import com.zhishiku.kb.worker.parse.model.TableStructure;
 import com.zhishiku.kb.common.review.PublicationEvidence;
 import com.zhishiku.kb.worker.parse.mapper.VersionPublicationMapper;
 import com.zhishiku.kb.worker.parse.mapper.ReviewFactMapper;
@@ -64,6 +67,25 @@ class ChunkPublisherTest {
         assertThat(chunk.kind()).isEqualTo(DocumentBlock.Kind.TABLE);
         assertThat(chunk.tableCells()).containsExactly(List.of("a", "b"));
         assertThat(chunk.source().locator()).isEqualTo("table-1");
+    }
+
+    @Test
+    void chunkStructureMetadataRetainsCellSourceCoordinates() throws Exception {
+        var structure = new TableStructure(1, 1, List.of(new TableCell(
+                "cell-1", 0, 0, 1, 1, "值",
+                new SourceLocation(3, 4, 4, 20, 21, "#/tables/0/data/0/0"))));
+        var chunk = new ParsePipeline.IndexedChunk(0, "| 值 |", 3, "章节",
+                SourceLocation.unknown(), DocumentBlock.Kind.TABLE, List.of(List.of("值")),
+                structure, ParseEmbeddingFixture.vector());
+
+        var json = new ObjectMapper().readTree(ChunkPublisher.structureMetadata(chunk));
+
+        assertThat(json.path("tableStructure").path("cells").get(0).path("source").path("pageNo").asInt())
+                .isEqualTo(3);
+        assertThat(json.path("tableStructure").path("cells").get(0).path("source").path("charStart").asInt())
+                .isEqualTo(20);
+        assertThat(json.path("tableStructure").path("cells").get(0).path("source").path("locator").asText())
+                .isEqualTo("#/tables/0/data/0/0");
     }
 
     /**

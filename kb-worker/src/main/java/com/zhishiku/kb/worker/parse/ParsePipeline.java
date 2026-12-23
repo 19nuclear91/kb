@@ -6,6 +6,7 @@ import com.zhishiku.kb.worker.parse.model.ParseExecution;
 import com.zhishiku.kb.worker.parse.model.ParseIssue;
 import com.zhishiku.kb.worker.parse.model.ParseTask;
 import com.zhishiku.kb.worker.parse.model.SourceLocation;
+import com.zhishiku.kb.worker.parse.model.TableStructure;
 
 import java.util.List;
 
@@ -96,18 +97,27 @@ public interface ParsePipeline {
      */
     record IndexedChunk(int chunkIndex, String content, Integer pageNo,
                         String headingPath, SourceLocation source,
-                        DocumentBlock.Kind kind, List<List<String>> tableCells,
-                        float[] embedding) {
+                         DocumentBlock.Kind kind, List<List<String>> tableCells,
+                         TableStructure tableStructure,
+                         float[] embedding) {
         public IndexedChunk(int chunkIndex, String content, Integer pageNo,
-                            String headingPath, float[] embedding) {
+                             String headingPath, float[] embedding) {
             this(chunkIndex, content, pageNo, headingPath,
-                    SourceLocation.unknown(), DocumentBlock.Kind.UNKNOWN, List.of(), embedding);
+                    SourceLocation.unknown(), DocumentBlock.Kind.UNKNOWN, List.of(), null, embedding);
         }
 
         public IndexedChunk(int chunkIndex, String content, Integer pageNo,
                             String headingPath, SourceLocation source, float[] embedding) {
             this(chunkIndex, content, pageNo, headingPath, source,
-                    DocumentBlock.Kind.UNKNOWN, List.of(), embedding);
+                    DocumentBlock.Kind.UNKNOWN, List.of(), null, embedding);
+        }
+
+        public IndexedChunk(int chunkIndex, String content, Integer pageNo,
+                            String headingPath, SourceLocation source,
+                            DocumentBlock.Kind kind, List<List<String>> tableCells,
+                            float[] embedding) {
+            this(chunkIndex, content, pageNo, headingPath, source, kind, tableCells,
+                    null, embedding);
         }
 
         public IndexedChunk {
@@ -117,6 +127,7 @@ public interface ParsePipeline {
                     .map(row -> row == null ? List.<String>of() : row.stream()
                             .map(cell -> cell == null ? "" : cell).toList())
                     .toList();
+            if (kind != DocumentBlock.Kind.TABLE) tableStructure = null;
             embedding = embedding.clone();
         }
 

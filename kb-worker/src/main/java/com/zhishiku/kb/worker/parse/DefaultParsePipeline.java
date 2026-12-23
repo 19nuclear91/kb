@@ -67,7 +67,8 @@ public class DefaultParsePipeline implements ParsePipeline {
         var parsed = telemetry.inStage(TaskTelemetry.Stage.PARSE, () -> {
             com.zhishiku.kb.worker.parse.model.ParsedDocument result;
             try (InputStream input = objectStorage.get(task.objectKey())) {
-                result = parser.parseDocument(input, task.fileName(), task.mimeType(), props.maxExtractedChars());
+                result = parser.parseDocument(input, task.fileName(), task.mimeType(),
+                        props.maxExtractedChars(), lease.budget());
             }
             check(lease);
             if (result.hasErrors()) {
@@ -104,12 +105,13 @@ public class DefaultParsePipeline implements ParsePipeline {
             float[] vector = vectors.get(i);
             result.add(new IndexedChunk(i, chunks.get(i).content(), chunks.get(i).pageNo(),
                     chunks.get(i).headingPath(), chunks.get(i).source(), chunks.get(i).kind(),
-                    chunks.get(i).tableCells(), vector));
+                    chunks.get(i).tableCells(), chunks.get(i).tableStructure(), vector));
         }
         return new ParsedDocument(result, parsed.parserName(), parsed.parserVersion(),
                 parsed.truncated(), parsed.issues(), execution, parsed.blocks().stream()
                 .map(block -> new DocumentBlock(block.kind(), TextChunker.normalize(block.text()),
-                        block.pageNo(), block.headingPath(), block.source(), block.tableCells()))
+                        block.pageNo(), block.headingPath(), block.source(), block.tableCells(),
+                        block.tableStructure()))
                 .filter(DocumentBlock::hasContent).toList());
     }
 

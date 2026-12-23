@@ -3,6 +3,8 @@ package com.zhishiku.kb.worker.parse;
 import com.zhishiku.kb.worker.parse.model.DocumentBlock;
 import com.zhishiku.kb.worker.parse.model.ParsedDocument;
 import com.zhishiku.kb.worker.parse.model.SourceLocation;
+import com.zhishiku.kb.worker.parse.model.TableCell;
+import com.zhishiku.kb.worker.parse.model.TableStructure;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -49,11 +51,15 @@ class TextChunkerTest {
                 new DocumentBlock(DocumentBlock.Kind.TABLE,
                         "| 名称 | 值 |\n| 模式 | " + "本地".repeat(35) + " |\n| 备注 | "
                                 + "可追溯".repeat(35) + " |",
-                        2, "配置", new SourceLocation(2, 4, 6, 30, 500, "table-1"),
-                        List.of(
-                                List.of("名称", "值"),
-                                List.of("模式", "本地".repeat(35)),
-                                List.of("备注", "可追溯".repeat(35))))),
+                         2, "配置", new SourceLocation(2, 4, 6, 30, 500, "table-1"),
+                         List.of(
+                                 List.of("名称", "值"),
+                                 List.of("模式", "本地".repeat(35)),
+                                 List.of("备注", "可追溯".repeat(35))),
+                        new TableStructure(3, 2, List.of(
+                                new TableCell("cell-0", 0, 0, 1, 1, "名称", SourceLocation.unknown()),
+                                new TableCell("cell-1", 1, 0, 1, 1, "模式", SourceLocation.unknown()),
+                                 new TableCell("cell-2", 2, 0, 1, 1, "备注", SourceLocation.unknown()))))),
                 List.of(), false);
 
         var chunks = new TextChunker(100, 10).split(document);
@@ -63,10 +69,14 @@ class TextChunkerTest {
             assertThat(chunk.tableCells()).isNotEmpty();
             assertThat(chunk.source().locator()).isEqualTo("table-1");
             assertThat(chunk.content().length()).isLessThanOrEqualTo(100);
+            assertThat(chunk.tableStructure().cells()).isNotEmpty();
+            assertThat(chunk.tableStructure().cells()).hasSizeLessThan(3);
         });
         assertThat(chunks.stream().flatMap(chunk -> chunk.tableCells().stream()).toList())
                 .contains(List.of("名称", "值"))
                 .contains(List.of("模式", "本地".repeat(35)))
                 .contains(List.of("备注", "可追溯".repeat(35)));
+        assertThat(chunks.stream().flatMap(chunk -> chunk.tableStructure().cells().stream())
+                .map(TableCell::cellId)).contains("cell-0", "cell-1", "cell-2");
     }
 }

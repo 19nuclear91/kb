@@ -20,8 +20,17 @@ public class VersionSnapshotSchemaCheck implements InitializingBean {
         for (String table : List.of("kb_document_version_snapshot", "kb_document_version_block")) {
             Boolean available = jdbc.queryForObject("SELECT to_regclass(?) IS NOT NULL", Boolean.class, table);
             if (!Boolean.TRUE.equals(available)) {
-                throw new IllegalStateException("需先完成 app 迁移 V40，再启动 Worker");
+                throw new IllegalStateException("需先完成 app 迁移 V51，再启动 Worker");
             }
+        }
+        Boolean tableStructure = jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_name = ? AND column_name = ?
+                )
+                """, Boolean.class, "kb_document_version_block", "table_structure");
+        if (!Boolean.TRUE.equals(tableStructure)) {
+            throw new IllegalStateException("需先完成 app 迁移 V51，再启动 Worker");
         }
     }
 }

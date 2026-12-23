@@ -14,6 +14,7 @@ import java.util.List;
  * @param headingPath 当前标题路径
  * @param source      来源坐标
  * @param tableCells  表格单元格；非表格块为空
+ * @param tableStructure 表格结构扩展；非表格块为空
  */
 public record DocumentBlock(
         Kind kind,
@@ -21,7 +22,8 @@ public record DocumentBlock(
         Integer pageNo,
         String headingPath,
         SourceLocation source,
-        List<List<String>> tableCells) {
+        List<List<String>> tableCells,
+        TableStructure tableStructure) {
 
     public enum Kind {PARAGRAPH, HEADING, LIST_ITEM, TABLE, CODE, UNKNOWN}
 
@@ -34,11 +36,18 @@ public record DocumentBlock(
                 .map(row -> row == null ? List.<String>of() : row.stream()
                         .map(cell -> cell == null ? "" : cell).toList())
                 .toList();
+        if (kind != Kind.TABLE) tableStructure = null;
     }
 
     public DocumentBlock(Kind kind, String text, Integer pageNo,
                          String headingPath, SourceLocation source) {
-        this(kind, text, pageNo, headingPath, source, List.of());
+        this(kind, text, pageNo, headingPath, source, List.of(), null);
+    }
+
+    public DocumentBlock(Kind kind, String text, Integer pageNo,
+                         String headingPath, SourceLocation source,
+                         List<List<String>> tableCells) {
+        this(kind, text, pageNo, headingPath, source, tableCells, null);
     }
 
     public boolean hasContent() {

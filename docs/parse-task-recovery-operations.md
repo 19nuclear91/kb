@@ -27,6 +27,12 @@ Worker 使用 PostgreSQL 任务表作为持久队列。`pending` 任务只有在
 
 超限或协议故障应先修正运行限额或供应商，再使用文档重试或管理员死信重放接口。原文、历史和执行周期保留；重放可能重复调用尚未提交的 HTTP 子批。无解析器配置或解析器不可用时，领取服务仍返回空列表，不消耗尝试次数。
 
+### Docling 解析失败与取消
+
+Docling Serve v1.43.0 适配器使用同步 `POST /v1/convert/file`。`REMOTE_UNAVAILABLE`、`DEPENDENCY_TIMEOUT` 对应网络故障、408、429、5xx 和连接/读取超时，按任务级退避重试；401、403、413、其他 4xx、`INVALID_RESPONSE`、`RESPONSE_LIMIT` 和 `PARSER_ERROR` 进入永久失败。适配器只保存固定分类和脱敏摘要，不保存供应商错误正文。
+
+流水线剩余预算通过 `CallBudget` 传入解析请求。预算停止、任务租约失效或线程关闭时，Worker 取消本地 HTTP 等待并丢弃迟到 JSON；这不表示 Docling 供应商已经停止计算，也不能发布迟到结果。业务槽位仍按现有规则保持到本地工作实际退出。
+
 全局查询需要当前 `parse:deadletter:read`，重放需要 `parse:deadletter:replay`；`ROLE_ADMIN` 名称不隐含资格。`/api/admin/parse/dead-letters` 支持 `status`、`failureClass` 和时间范围筛选。重放调用
 `POST /api/admin/parse/dead-letters/{id}/replay`，请求体提供受限 `reason`，并通过 `X-Request-Id`
 实现幂等。响应只包含任务、版本、分类、尝试次数和脱敏摘要。
