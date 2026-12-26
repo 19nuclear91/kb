@@ -222,7 +222,7 @@ class IdentityManagementFeedbackTest {
 
     @Test
     void whitelistIsExactlyTheDesignedAdminWriteRoutes() {
-        assertThat(IdentityManagementFeedbackAdvice.WRITES).hasSize(27)
+        assertThat(IdentityManagementFeedbackAdvice.WRITES).hasSize(28)
                 .allSatisfy(route -> assertThat(route).matches("(POST|PATCH|PUT|DELETE) /api/admin/(identity/.+|spaces.*|documents/.+)"))
                 .noneMatch(route -> route.contains("external-identities"));
         assertThat(writes().map(Write::toString)).hasSize(15).doesNotHaveDuplicates();
@@ -377,7 +377,9 @@ class IdentityManagementFeedbackTest {
         when(identities.resetPassword(anyLong(), anyString(), any(), anyString())).thenThrow(error);
         when(identities.changeClearance(anyLong(), anyShort(), anyLong(), any(), anyString())).thenThrow(error);
         doThrow(error).when(identities).assignRole(anyLong(), anyLong(), any(), anyString());
+        doThrow(error).when(identities).assignRole(anyLong(), anyLong(), any(), any(), any(), anyString());
         doThrow(error).when(identities).revokeRole(anyLong(), anyLong(), any(), anyString());
+        when(identities.changeRoleDeadline(anyLong(), anyLong(), any(), anyLong(), anyString())).thenThrow(error);
         when(departments.create(anyString(), anyString(), any(), any(), anyString())).thenThrow(error);
         when(departments.rename(anyLong(), anyString(), anyLong(), any(), anyString())).thenThrow(error);
         when(departments.move(anyLong(), any(), anyLong(), any(), anyString())).thenThrow(error);
@@ -514,10 +516,15 @@ class IdentityManagementFeedbackTest {
         doThrow(error).when(writes).delete(anyLong(), any(), anyString());
         when(acls.list(anyLong())).thenThrow(error);
         when(acls.grant(anyLong(), any(), anyLong(), anyString(), any(), anyString())).thenThrow(error);
-        doThrow(error).when(acls).revoke(anyLong(), any(), anyLong(), anyString(), any(), anyString());
+        when(acls.grant(anyLong(), any(), anyLong(), anyString(), any(), any(), any(), anyString())).thenThrow(error);
+        doThrow(error).when(acls).revoke(anyLong(), any(), anyLong(), anyString(),
+                org.mockito.ArgumentMatchers.nullable(Long.class), anyString());
         when(documentAcls.list(anyLong())).thenThrow(error);
         when(documentAcls.grant(anyLong(), any(), anyLong(), anyString(), any(), anyString())).thenThrow(error);
-        doThrow(error).when(documentAcls).revoke(anyLong(), any(), anyLong(), anyString(), any(), anyString());
+        when(documentAcls.grant(anyLong(), any(), anyLong(), anyString(), any(), any(), any(), anyString()))
+                .thenThrow(error);
+        doThrow(error).when(documentAcls).revoke(anyLong(), any(), anyLong(), anyString(),
+                org.mockito.ArgumentMatchers.nullable(Long.class), anyString());
         when(relocate.relocate(anyLong(), anyLong(), anyLong(), any(), any(), anyString(), any(), anyLong())).thenThrow(error);
         when(security.get(anyLong())).thenThrow(error);
         when(security.change(anyLong(), any(), any())).thenThrow(error);

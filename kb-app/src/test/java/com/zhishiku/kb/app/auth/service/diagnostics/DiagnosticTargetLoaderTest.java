@@ -56,11 +56,13 @@ class DiagnosticTargetLoaderTest {
         when(identities.findDepartment(5)).thenReturn(new DepartmentRecord(5L, null, "D", "部门", "/1/5/", true, 0L, null, null));
         when(identities.findMustChangePasswordById(8)).thenReturn(false);
         when(permissions.findRoleIdsBounded(8, 4096)).thenReturn(List.of(2L, 3L));
-        when(permissions.findDeptChainIdsBounded(8, 4094)).thenReturn(List.of(1L, 5L));
+        when(permissions.findRoleIdsIncludingExpiredBounded(8, 4096)).thenReturn(List.of(2L, 3L));
+        when(permissions.findDeptChainIdsBounded(8, 4093)).thenReturn(List.of(1L, 5L));
         when(roles.findUserPermissions(8)).thenReturn(List.of("space:manage-all", "authorization:diagnose"));
         var target = loader.load(8);
         assertThat(target.passed()).isTrue();
-        assertThat(target.keys()).containsExactlyInAnyOrder("1:8", "2:2", "2:3", "3:1", "3:5");
+        assertThat(target.keys()).containsExactlyInAnyOrder("1:8", "2:2", "2:3");
+        assertThat(target.historicalKeys()).containsExactlyInAnyOrder("1:8", "2:2", "2:3");
         assertThat(target.globalManage()).isTrue();
         clearInvocations(roles);
         var tiny = new DiagnosticTargetLoader(identities, new IdentityService(identities), permissions, roles,
@@ -69,6 +71,23 @@ class DiagnosticTargetLoaderTest {
         assertThatThrownBy(() -> tiny.load(8)).isInstanceOfSatisfying(DiagnosticException.class,
                 error -> assertThat(error.reason()).isEqualTo(DiagnosticException.Reason.DIAGNOSTIC_LIMIT_EXCEEDED));
         verifyNoInteractions(roles);
+    }
+
+    @Test
+    void expiredRoleBindingIsAvailableForHistoryButNotEffectivePrincipalKeys() {
+        when(identities.findIdentity(8)).thenReturn(new IdentityRecord(8L, "private", "目标", 5L, (short) 3, true, 0L, null, null));
+        when(identities.findDepartment(5)).thenReturn(new DepartmentRecord(5L, null, "D", "部门", "/1/5/", true, 0L, null, null));
+        when(identities.findMustChangePasswordById(8)).thenReturn(false);
+        when(permissions.findRoleIdsBounded(8, 4096)).thenReturn(List.of());
+        when(permissions.findRoleIdsIncludingExpiredBounded(8, 4096)).thenReturn(List.of(2L));
+        when(permissions.findDeptChainIdsBounded(8, 4094)).thenReturn(List.of(1L, 5L));
+        when(roles.findUserPermissions(8)).thenReturn(List.of());
+
+        var target = loader.load(8);
+
+        assertThat(target.keys()).doesNotContain("2:2");
+        assertThat(target.historicalKeys()).contains("2:2");
+        assertThat(target.globalManage()).isFalse();
     }
 
     private void assertBlocked() {

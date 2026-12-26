@@ -26,10 +26,12 @@ public class DiagnosticTargetLoader {
             boolean passed,
             short clearance,
             Set<String> keys,
+            Set<String> historicalKeys,
             boolean globalManage
     ) {
         Target {
             keys = Set.copyOf(keys);
+            historicalKeys = Set.copyOf(historicalKeys);
         }
     }
 
@@ -69,8 +71,14 @@ public class DiagnosticTargetLoader {
             keys.add(PermissionScope.principalKey(PrincipalType.USER, userId));
             add(keys, PrincipalType.ROLE, permissions.findRoleIdsBounded(userId, limits.principalKeys()));
             add(keys, PrincipalType.DEPT, permissions.findDeptChainIdsBounded(userId, limits.principalKeys() - keys.size() + 1));
+            Set<String> historicalKeys = new LinkedHashSet<>();
+            historicalKeys.add(PermissionScope.principalKey(PrincipalType.USER, userId));
+            add(historicalKeys, PrincipalType.ROLE,
+                    permissions.findRoleIdsIncludingExpiredBounded(userId, limits.principalKeys()));
+            add(historicalKeys, PrincipalType.DEPT,
+                    permissions.findDeptChainIdsBounded(userId, limits.principalKeys() - historicalKeys.size() + 1));
             return new Target(userId, user.getDisplayName(), true,
-                    user.getClearanceLevel() == null ? 0 : user.getClearanceLevel(), keys,
+                    user.getClearanceLevel() == null ? 0 : user.getClearanceLevel(), keys, historicalKeys,
                     roles.findUserPermissions(userId).contains(Permission.SPACE_MANAGE_ALL.code()));
         } catch (DataAccessException failure) {
             throw new DiagnosticException(DiagnosticException.Reason.DIAGNOSTIC_UNAVAILABLE);
@@ -85,6 +93,6 @@ public class DiagnosticTargetLoader {
     }
 
     private static Target blocked(long id, String label) {
-        return new Target(id, label, false, (short) 0, Set.of(), false);
+        return new Target(id, label, false, (short) 0, Set.of(), Set.of(), false);
     }
 }

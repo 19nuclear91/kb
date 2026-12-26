@@ -1,15 +1,17 @@
 package com.zhishiku.kb.app.auth.web;
 
 import com.zhishiku.kb.app.auth.model.IdentityQueryViews.ExternalBinding;
+import com.zhishiku.kb.app.auth.model.UserRoleBindingSummary;
 import com.zhishiku.kb.app.auth.service.IdentityQueryService;
 import com.zhishiku.kb.app.query.AdminQueryEndpoint;
 import com.zhishiku.kb.app.query.QueryPage;
 import com.zhishiku.kb.common.api.R;
 import com.zhishiku.kb.common.security.IdentitySummary;
-import com.zhishiku.kb.common.security.RoleSummary;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -43,10 +45,20 @@ public class IdentityQueryController {
     }
 
     @GetMapping("/api/admin/identity/users/{userId}/roles")
-    @Operation(summary = "查询用户角色绑定", description = "需要 identity:user:read；支持 limit/cursor，不返回角色权限，停用目标仍可查询。")
+    @Operation(summary = "查询用户角色绑定", description = "需要 identity:user:read；支持 limit/cursor，不返回角色权限，停用目标仍可查询。管理范围按权限目录标记展示期限、修订及复核状态。")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "用户角色绑定分页；过期绑定保留为历史投影"),
+            @ApiResponse(responseCode = "400", description = "用户 ID、游标或分页参数无效"),
+            @ApiResponse(responseCode = "403", description = "缺少 identity:user:read"),
+            @ApiResponse(responseCode = "404", description = "用户不存在")
+    })
     @Parameter(name = "limit", in = ParameterIn.QUERY, description = "默认 20，范围 1–100")
     @Parameter(name = "cursor", in = ParameterIn.QUERY, description = "绑定目标用户的角色 ID 升序游标")
-    public R<QueryPage<RoleSummary>> roles(@PathVariable String userId,
+    public R<QueryPage<UserRoleBindingSummary>> roles(
+                                           @Parameter(name = "userId", in = ParameterIn.PATH,
+                                                   description = "目标用户内部正整数 ID", required = true)
+                                           @PathVariable
+                                           String userId,
                                            @Parameter(hidden = true) @RequestParam MultiValueMap<String, String> params) {
         return R.ok(service.roles(userId, params));
     }

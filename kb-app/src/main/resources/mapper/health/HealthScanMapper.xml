@@ -108,9 +108,10 @@
                </choose>
                <if test="principalKeys != null and principalKeys.size() > 0">
                    OR EXISTS (
-                       SELECT 1 FROM kb_document_acl a
-                        WHERE a.doc_id = d.id AND a.permission = 'view'
-                          AND a.principal_key IN
+                        SELECT 1 FROM kb_document_acl a
+                         WHERE a.doc_id = d.id AND a.permission = 'view'
+                           AND (a.expires_at IS NULL OR a.expires_at &gt; statement_timestamp())
+                           AND a.principal_key IN
                           <foreach collection="principalKeys" item="principalKey" open="(" separator="," close=")">
                               #{principalKey}
                           </foreach>
@@ -201,9 +202,10 @@
                </choose>
                <if test="principalKeys != null and principalKeys.size() > 0">
                    OR EXISTS (
-                       SELECT 1 FROM kb_document_acl a
-                        WHERE a.doc_id = d.id AND a.permission = 'view'
-                          AND a.principal_key IN
+                        SELECT 1 FROM kb_document_acl a
+                         WHERE a.doc_id = d.id AND a.permission = 'view'
+                           AND (a.expires_at IS NULL OR a.expires_at &gt; statement_timestamp())
+                           AND a.principal_key IN
                           <foreach collection="principalKeys" item="principalKey" open="(" separator="," close=")">
                               #{principalKey}
                           </foreach>

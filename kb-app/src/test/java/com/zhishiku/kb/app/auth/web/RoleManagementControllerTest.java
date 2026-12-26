@@ -6,6 +6,7 @@ import com.zhishiku.kb.app.auth.mapper.IdentityDepartmentMapper;
 import com.zhishiku.kb.app.auth.mapper.RolePermissionMapper;
 import com.zhishiku.kb.app.auth.model.Permission;
 import com.zhishiku.kb.app.auth.model.RoleRecord;
+import com.zhishiku.kb.app.auth.model.Permission;
 import com.zhishiku.kb.app.auth.service.IdentityAuditService;
 import com.zhishiku.kb.app.auth.service.IdentityManagementAuthorizer;
 import com.zhishiku.kb.app.auth.service.RoleManagementService;
@@ -108,7 +109,9 @@ class RoleManagementControllerTest {
             login.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
             mvc.perform(get("/api/admin/identity/roles/3"))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.data.permissions[0]").value("identity:user:read"
-                    ));
+                    ))
+                    .andExpect(jsonPath("$.data.managementReviewScope").value(true))
+                    .andExpect(jsonPath("$.data.managementReviewPermissions[0]").value("identity:user:read"));
             var response = mvc.perform(get("/api/admin/identity/permissions"))
                     .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
             var catalog = new ObjectMapper().readTree(response).get("data");
@@ -116,6 +119,8 @@ class RoleManagementControllerTest {
             for (var permission : Permission.values()) {
                 assertThat(catalog.get(permission.ordinal()).get("code").asText()).isEqualTo(permission.code());
                 assertThat(catalog.get(permission.ordinal()).get("description").asText()).isEqualTo(permission.description());
+                assertThat(catalog.get(permission.ordinal()).get("managementReviewScope").asBoolean())
+                        .isEqualTo(permission.managementReviewScope());
             }
         }
     }

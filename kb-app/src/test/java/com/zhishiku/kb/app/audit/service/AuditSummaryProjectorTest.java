@@ -47,8 +47,26 @@ class AuditSummaryProjectorTest {
                 case USER_EMERGENCY_CHANGE -> "{\"registered\":true,\"mappingVersion\":0,\"replacedUserId\":null}";
                 case USER_PASSWORD_CHANGE, USER_PASSWORD_RESET ->
                         "{\"mustChangePassword\":true,\"password\":\"private-password\"}";
-                case USER_ROLE_ASSIGN -> "{\"roleId\":3,\"roleCode\":\"private-code\",\"created\":true}";
+                case USER_ROLE_ASSIGN -> "{\"roleId\":3,\"roleCode\":\"private-code\",\"created\":true,"
+                        + "\"grantId\":44,\"revision\":1,\"expiresAt\":null,"
+                        + "\"reviewDueAt\":\"2027-02-01T12:00:00Z\",\"lastReviewedAt\":null,"
+                        + "\"active\":true,\"reviewStatus\":\"PENDING\",\"requestedExpiresAt\":null,"
+                        + "\"requestedReviewCycleDays\":365}";
+                case USER_ROLE_DEADLINE_CHANGE -> "{\"roleId\":3,\"grantId\":44,\"expectedRevision\":1,"
+                        + "\"revision\":2,\"requestedExpiresAt\":\"2027-02-01T12:00:00Z\","
+                        + "\"expiresAt\":\"2027-02-01T12:00:00Z\",\"reviewDueAt\":\"2027-02-01T12:00:00Z\","
+                        + "\"lastReviewedAt\":null,\"active\":false,\"reviewStatus\":\"EXPIRED\","
+                        + "\"changed\":true}";
                 case USER_ROLE_REVOKE -> "{\"roleId\":3,\"bound\":false}";
+                case AUTHORIZATION_REVIEW_DECISION -> """
+                        {"authorizationType":"SPACE_ACL","grantId":44,"revision":2,"spaceId":2,
+                         "documentId":null,"userId":null,"roleId":null,"principalType":"USER",
+                         "principalId":3,"permission":"view","expiresAt":null,
+                         "reviewDueAt":"2027-02-01T12:00:00Z","lastReviewedAt":"2026-12-26T12:00:00Z",
+                         "authorizationStatus":"ACTIVE","reviewStatus":"CONFIRMED",
+                         "action":"CONFIRMED","expectedRevision":1,"reviewCycleDays":180,
+                         "title":"private-title","reason":"private-reason"}
+                        """;
                 case ROLE_CREATE, ROLE_RENAME, ROLE_DELETE ->
                         "{\"roleId\":3,\"code\":\"private-code\",\"name\":\"private-name\"," +
                                 "\"permissions\":[\"private-permission\"]}";
@@ -63,14 +81,17 @@ class AuditSummaryProjectorTest {
                 case SPACE_PUBLICATION_POLICY -> "{\"publicationPolicy\":\"REVIEW_REQUIRED\",\"version\":1}";
                 case SPACE_ACL_GRANT, SPACE_ACL_REVOKE ->
                         "{\"spaceId\":2,\"principalKey\":\"1:3\",\"permission\":\"manage\"}";
+                case SPACE_ACL_DEADLINE_CHANGE -> "{\"result\":{\"acl\":{\"spaceId\":2,\"principalKey\":\"1:3\",\"permission\":\"view\",\"expiresAt\":\"2027-02-01T12:00:00Z\",\"reviewDueAt\":\"2027-02-01T12:00:00Z\",\"lastReviewedAt\":null,\"revision\":2,\"active\":true,\"reviewStatus\":\"UPCOMING_REVIEW\"}}}";
                 case SPACE_ACL_BATCH_GRANT ->
                         "{\"spaceId\":2,\"grantedCount\":3,\"alreadyGrantedCount\":1,\"clearanceBlockedPrincipalCount\":1," +
+                                "\"expiresAt\":null,\"reviewCycleDays\":365," +
                                 "\"items\":[{\"principalType\":\"USER\",\"principalId\":3,\"permission\":\"view\",\"alreadyGranted\":true}]}";
                 case SPACE_ACL_BATCH_REVOKE ->
                         "{\"spaceId\":2,\"removedCount\":1,\"absentCount\":0," +
                                 "\"items\":[{\"principalType\":\"USER\",\"principalId\":3,\"permission\":\"view\",\"removed\":true}]}";
                 case DOC_ACL_GRANT, DOC_ACL_REVOKE ->
                         "{\"documentId\":2,\"principalKey\":\"3:3\",\"permission\":\"view\"}";
+                case DOC_ACL_DEADLINE_CHANGE -> "{\"documentId\":2,\"result\":{\"acl\":{\"spaceId\":3,\"principalKey\":\"3:3\",\"permission\":\"view\",\"expiresAt\":\"2027-02-01T12:00:00Z\",\"reviewDueAt\":\"2027-02-01T12:00:00Z\",\"lastReviewedAt\":null,\"revision\":2,\"active\":true,\"reviewStatus\":\"UPCOMING_REVIEW\"}}}";
                 case DOCUMENT_RELOCATE ->
                         "{\"spaceId\":2,\"clearedExceptionCount\":4,\"clearanceBlockedPrincipalCount\":2," +
                                 "\"clearedExceptions\":[\"private-name\"]}";
@@ -172,6 +193,99 @@ class AuditSummaryProjectorTest {
     }
 
     @Test
+    void spaceDeadlineAuditProjectsOnlyFixedGrantAndReviewFacts() throws Exception {
+        String before = "{\"spaceId\":2,\"principalKey\":\"1:3\",\"permission\":\"view\"}";
+        String after = """
+                {"intent":{"private":"ignored"},"result":{"acl":{"id":8,"spaceId":2,"principalType":"USER",
+                 "principalId":3,"principalKey":"1:3","principalName":"private-name","permission":"view",
+                 "expiresAt":"2027-02-01T12:00:00Z","reviewDueAt":"2027-02-01T12:00:00Z",
+                 "lastReviewedAt":null,"revision":2,"active":true,"reviewStatus":"UPCOMING_REVIEW"},
+                 "changed":true,"replayed":false}}
+                """;
+
+        var detail = new AuditSummaryProjector().detail(row("SPACE_ACL_DEADLINE_CHANGE", before, after));
+
+        assertThat(detail.summaryAvailable()).isTrue();
+        assertThat(detail.changes()).contains(new Change("principalKey", "1:3", "1:3"),
+                new Change("permission", "view", "view"),
+                new Change("expiresAt", null, "2027-02-01T12:00:00Z"),
+                new Change("reviewDueAt", null, "2027-02-01T12:00:00Z"),
+                new Change("revision", null, 2L), new Change("active", null, true),
+                new Change("reviewStatus", null, "UPCOMING_REVIEW"));
+        assertThat(new ObjectMapper().findAndRegisterModules().writeValueAsString(detail))
+                .doesNotContain("private-name", "intent", "result", "principalId");
+    }
+
+    @Test
+    void authorizationReviewActionsProjectOnlyStableFactsAndRequireMatchingAuditOperation() throws Exception {
+        var projector = new AuditSummaryProjector();
+        List<ReviewAuditCase> cases = List.of(
+                new ReviewAuditCase("CONFIRMED", "review-confirm", "ACTIVE", "CONFIRMED", 180,
+                        "2027-02-01T12:00:00Z", "2026-12-26T12:00:00Z"),
+                new ReviewAuditCase("REVOKED", "review-revoke", "REVOKED", "NOT_EVALUATED", null,
+                        null, null),
+                new ReviewAuditCase("REVIEW_CYCLE_CHANGED", "review-cycle-change", "ACTIVE", "PENDING", 90,
+                        "2027-03-01T12:00:00Z", null));
+
+        for (ReviewAuditCase item : cases) {
+            String cycle = item.cycleDays() == null ? "null" : item.cycleDays().toString();
+            String expiry = item.authorizationStatus().equals("REVOKED")
+                    ? "null" : "\"2027-12-01T00:00:00Z\"";
+            String due = item.reviewDueAt() == null ? "null" : "\"" + item.reviewDueAt() + "\"";
+            String reviewed = item.lastReviewedAt() == null ? "null" : "\"" + item.lastReviewedAt() + "\"";
+            String after = "{\"authorizationType\":\"SPACE_ACL\",\"grantId\":44,\"revision\":2,"
+                    + "\"spaceId\":2,\"documentId\":null,\"userId\":null,\"roleId\":null,"
+                    + "\"principalType\":\"USER\",\"principalId\":3,\"permission\":\"view\","
+                    + "\"expiresAt\":" + expiry + ",\"reviewDueAt\":" + due + ",\"lastReviewedAt\":"
+                    + reviewed + ",\"authorizationStatus\":\"" + item.authorizationStatus()
+                    + "\",\"reviewStatus\":\"" + item.reviewStatus() + "\",\"action\":\""
+                    + item.action() + "\",\"expectedRevision\":1,\"reviewCycleDays\":" + cycle
+                    + ",\"title\":\"private-title\",\"reason\":\"private-reason\","
+                    + "\"principalName\":\"private-name\",\"unknown\":{\"body\":\"private-body\"}}";
+            var detail = projector.detail(reviewRow(item.operation(), after, 44L));
+
+            assertThat(detail.summaryAvailable()).as(item.action()).isTrue();
+            assertThat(detail.changes()).contains(new Change("action", null, item.action()),
+                    new Change("authorizationStatus", null, item.authorizationStatus()),
+                    new Change("reviewStatus", null, item.reviewStatus()));
+            assertThat(new ObjectMapper().findAndRegisterModules().writeValueAsString(detail))
+                    .doesNotContain("private-title", "private-reason", "private-name", "private-body", "unknown");
+        }
+
+        String confirmed = "{\"authorizationType\":\"SPACE_ACL\",\"grantId\":44,\"revision\":2,"
+                + "\"action\":\"CONFIRMED\",\"reviewCycleDays\":180}";
+        assertThat(new AuditSummaryProjector().detail(reviewRow("review-revoke", confirmed, 44L))
+                .summaryAvailable()).isFalse();
+        assertThat(new AuditSummaryProjector().detail(reviewRow("review-confirm",
+                confirmed.replace("\"grantId\":44", "\"grantId\":45"), 44L)).summaryAvailable()).isFalse();
+        assertThat(new AuditSummaryProjector().detail(reviewRow("review-confirm",
+                confirmed.replace("\"reviewCycleDays\":180", "\"reviewCycleDays\":30"), 44L))
+                .summaryAvailable()).isFalse();
+    }
+
+    @Test
+    void historicalAuthorizationAuditsWithoutLifecycleFieldsRemainUnknown() {
+        var projector = new AuditSummaryProjector();
+        var oldSpaceGrant = projector.detail(row("SPACE_ACL_GRANT", "{}",
+                "{\"spaceId\":2,\"principalKey\":\"1:3\",\"permission\":\"view\"}"));
+        var oldDocumentGrant = projector.detail(row("DOC_ACL_GRANT", "{}",
+                "{\"documentId\":2,\"principalKey\":\"3:3\",\"permission\":\"download\"}"));
+        var oldRoleAssignment = projector.detail(row("USER_ROLE_ASSIGN", "{}",
+                "{\"roleId\":3,\"created\":true}"));
+
+        assertThat(oldSpaceGrant.summaryAvailable()).isTrue();
+        assertThat(oldSpaceGrant.changes()).extracting(Change::field)
+                .containsExactly("spaceId", "principalKey", "permission");
+        assertThat(oldDocumentGrant.summaryAvailable()).isTrue();
+        assertThat(oldDocumentGrant.changes()).extracting(Change::field)
+                .containsExactly("documentId", "principalKey", "permission");
+        assertThat(oldRoleAssignment.summaryAvailable()).isTrue();
+        assertThat(oldRoleAssignment.changes()).extracting(Change::field).containsExactly("roleId", "created");
+        assertThat(new ObjectMapper().findAndRegisterModules().valueToTree(oldSpaceGrant).toString())
+                .doesNotContain("expiresAt", "永久", "reviewDueAt");
+    }
+
+    @Test
     void rolePermissionDirectionAndUnchangedBindingIdentifiersRemainVisible() {
         var projector = new AuditSummaryProjector();
         String grantedBefore = "{\"permission\":\"audit:read\",\"permissions\":[]}";
@@ -193,6 +307,11 @@ class AuditSummaryProjectorTest {
     }
 
     private static IdentityAuditRecord row(String scope, String before, String after) {
+        if (scope.equals(AuditScope.AUTHORIZATION_REVIEW_DECISION.name())) {
+            return new IdentityAuditRecord(1L, UUID.randomUUID(), scope, "request", 7L,
+                    AuditScope.AUTHORIZATION_REVIEW_DECISION.targetType(), 44L,
+                    "review-confirm", "SUCCESS", before, after, "private-reason", Instant.EPOCH);
+        }
         if (scope.startsWith("SEARCH_TERM_") || scope.startsWith("SEARCH_CORRECTION_")) {
             return new IdentityAuditRecord(1L, UUID.randomUUID(), scope, "request", 7L,
                     scope.startsWith("SEARCH_TERM_") ? "search-term" : "search-correction", 1L,
@@ -200,6 +319,23 @@ class AuditSummaryProjectorTest {
         }
         return new IdentityAuditRecord(1L, UUID.randomUUID(), scope, "request", null, "user", null,
                 "operation", "SUCCESS", before, after, "private-reason", Instant.EPOCH);
+    }
+
+    private static IdentityAuditRecord reviewRow(String operation, String after, long grantId) {
+        return new IdentityAuditRecord(1L, UUID.randomUUID(), AuditScope.AUTHORIZATION_REVIEW_DECISION.name(),
+                "request", 7L, AuditScope.AUTHORIZATION_REVIEW_DECISION.targetType(), grantId,
+                operation, "SUCCESS", "{}", after, "private-reason", Instant.EPOCH);
+    }
+
+    private record ReviewAuditCase(
+            String action,
+            String operation,
+            String authorizationStatus,
+            String reviewStatus,
+            Integer cycleDays,
+            String reviewDueAt,
+            String lastReviewedAt
+    ) {
     }
 
     @Test

@@ -46,6 +46,17 @@ public class AuditSummaryProjector {
             AuditScope scope = AuditScope.valueOf(row.getOperationScope());
             Map<String, Kind> rules = rules(scope);
             JsonNode before = object(row.getBeforeState()), after = object(row.getAfterState());
+            if (scope == AuditScope.SPACE_ACL_GRANT && after.has("acl")) {
+                after = requiredObject(after.get("acl"));
+            } else if (scope == AuditScope.SPACE_ACL_DEADLINE_CHANGE) {
+                JsonNode result = after.get("result");
+                after = result == null ? null : requiredObject(result.get("acl"));
+            } else if (scope == AuditScope.DOC_ACL_GRANT && after.has("acl")) {
+                after = documentAclProjection(after, after.get("acl"));
+            } else if (scope == AuditScope.DOC_ACL_DEADLINE_CHANGE) {
+                JsonNode result = after.get("result");
+                after = result == null ? null : documentAclProjection(after, requiredObject(result.get("acl")));
+            }
             if (scope.targetType().equals("answer-card")) {
                 for (var state : List.of(before, after)) {
                     var fields = state.fieldNames();
@@ -60,6 +71,9 @@ public class AuditSummaryProjector {
                     || scope == AuditScope.SEARCH_CORRECTION_CREATE || scope == AuditScope.SEARCH_CORRECTION_UPDATE) {
                 validateTerminology(scope, row, before, after, rules);
             }
+            if (scope == AuditScope.AUTHORIZATION_REVIEW_DECISION) {
+                validateAuthorizationReview(row, after);
+            }
             List<Change> changes = new ArrayList<>();
             for (var rule : rules.entrySet()) {
                 Object old = scalar(before.get(rule.getKey()), rule.getValue());
@@ -72,7 +86,8 @@ public class AuditSummaryProjector {
                     boolean grant = scope == AuditScope.ROLE_PERMISSION_GRANT;
                     changes.add(new Change("permission", grant ? null : permission, grant ? permission : null));
                 } else if (old != null || value != null || ((rule.getValue() == Kind.NULLABLE_ID
-                        || rule.getValue() == Kind.DATE || rule.getValue() == Kind.CYCLE)
+                        || rule.getValue() == Kind.DATE || rule.getValue() == Kind.CYCLE
+                        || rule.getValue() == Kind.NULLABLE_TIMESTAMP || rule.getValue() == Kind.REVIEW_CYCLE_DAYS)
                         && (before.has(rule.getKey()) || after.has(rule.getKey())))) {
                     // 保留 roleId 等不变的定位字段，防止解除绑定时丢失被解除主体。
                     changes.add(new Change(rule.getKey(), old, value));
@@ -112,6 +127,23 @@ public class AuditSummaryProjector {
         }
     }
 
+    private static JsonNode requiredObject(JsonNode value) {
+        if (value == null || !value.isObject()) {
+            throw new IllegalArgumentException();
+        }
+        return value;
+    }
+
+    private static JsonNode documentAclProjection(JsonNode snapshot, JsonNode acl) {
+        if (snapshot == null || !snapshot.has("documentId") || !snapshot.get("documentId").canConvertToLong()
+                || snapshot.get("documentId").longValue() <= 0) {
+            throw new IllegalArgumentException();
+        }
+        var projected = requiredObject(acl).deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode) projected).set("documentId", snapshot.get("documentId"));
+        return projected;
+    }
+
     private static Map<String, Kind> rules(AuditScope scope) {
         return switch (scope) {
             case USER_CREATE -> fields("departmentId", Kind.ID, "clearanceLevel", Kind.LEVEL, "enabled", Kind.BOOL,
@@ -128,7 +160,16 @@ public class AuditSummaryProjector {
             case USER_EMERGENCY_CHANGE -> fields("registered", Kind.BOOL, "mappingVersion", Kind.COUNT,
                     "replacedUserId", Kind.NULLABLE_ID);
             case USER_PASSWORD_CHANGE, USER_PASSWORD_RESET -> fields("mustChangePassword", Kind.BOOL);
-            case USER_ROLE_ASSIGN -> fields("roleId", Kind.ID, "created", Kind.BOOL);
+            case USER_ROLE_ASSIGN -> fields("roleId", Kind.ID, "created", Kind.BOOL, "grantId", Kind.NULLABLE_ID,
+                    "revision", Kind.COUNT, "expiresAt", Kind.NULLABLE_TIMESTAMP,
+                    "reviewDueAt", Kind.NULLABLE_TIMESTAMP, "lastReviewedAt", Kind.NULLABLE_TIMESTAMP,
+                    "active", Kind.BOOL, "reviewStatus", Kind.REVIEW_STATUS,
+                    "requestedExpiresAt", Kind.NULLABLE_TIMESTAMP, "requestedReviewCycleDays", Kind.REVIEW_CYCLE_DAYS);
+            case USER_ROLE_DEADLINE_CHANGE -> fields("roleId", Kind.ID, "grantId", Kind.ID,
+                    "expectedRevision", Kind.COUNT, "revision", Kind.COUNT, "expiresAt", Kind.NULLABLE_TIMESTAMP,
+                    "reviewDueAt", Kind.NULLABLE_TIMESTAMP, "lastReviewedAt", Kind.NULLABLE_TIMESTAMP,
+                    "requestedExpiresAt", Kind.NULLABLE_TIMESTAMP, "active", Kind.BOOL,
+                    "reviewStatus", Kind.REVIEW_STATUS, "changed", Kind.BOOL);
             case USER_ROLE_REVOKE -> fields("roleId", Kind.ID, "bound", Kind.BOOL);
             case ROLE_CREATE, ROLE_RENAME, ROLE_DELETE -> fields("roleId", Kind.ID);
             case ROLE_PERMISSION_GRANT, ROLE_PERMISSION_REVOKE -> fields("permission", Kind.FUNCTIONAL_PERMISSION);
@@ -137,15 +178,32 @@ public class AuditSummaryProjector {
             case SPACE_CREATE, SPACE_UPDATE, SPACE_ARCHIVE, SPACE_UNARCHIVE, SPACE_DELETE ->
                     fields("archived", Kind.BOOL, "version", Kind.COUNT);
             case SPACE_PUBLICATION_POLICY -> fields("publicationPolicy", Kind.PUBLICATION_POLICY, "version", Kind.COUNT);
-            case SPACE_ACL_GRANT, SPACE_ACL_REVOKE ->
-                    fields("spaceId", Kind.ID, "principalKey", Kind.PRINCIPAL, "permission", Kind.ACL_PERMISSION);
+            case SPACE_ACL_GRANT, SPACE_ACL_REVOKE, SPACE_ACL_DEADLINE_CHANGE ->
+                    fields("spaceId", Kind.ID, "principalKey", Kind.PRINCIPAL, "permission", Kind.ACL_PERMISSION,
+                            "expiresAt", Kind.NULLABLE_TIMESTAMP, "reviewDueAt", Kind.TIMESTAMP,
+                            "lastReviewedAt", Kind.NULLABLE_TIMESTAMP, "revision", Kind.COUNT,
+                            "active", Kind.BOOL, "reviewStatus", Kind.REVIEW_STATUS);
             case SPACE_ACL_BATCH_GRANT ->
                     fields("spaceId", Kind.ID, "grantedCount", Kind.COUNT, "alreadyGrantedCount", Kind.COUNT,
-                            "clearanceBlockedPrincipalCount", Kind.COUNT);
+                            "clearanceBlockedPrincipalCount", Kind.COUNT, "expiresAt", Kind.NULLABLE_TIMESTAMP,
+                            "reviewCycleDays", Kind.REVIEW_CYCLE_DAYS);
             case SPACE_ACL_BATCH_REVOKE ->
                     fields("spaceId", Kind.ID, "removedCount", Kind.COUNT, "absentCount", Kind.COUNT);
-            case DOC_ACL_GRANT, DOC_ACL_REVOKE ->
-                    fields("documentId", Kind.ID, "principalKey", Kind.PRINCIPAL, "permission", Kind.ACL_PERMISSION);
+            case DOC_ACL_GRANT, DOC_ACL_REVOKE, DOC_ACL_DEADLINE_CHANGE ->
+                    fields("documentId", Kind.ID, "principalKey", Kind.PRINCIPAL, "permission", Kind.ACL_PERMISSION,
+                            "expiresAt", Kind.NULLABLE_TIMESTAMP, "reviewDueAt", Kind.TIMESTAMP,
+                            "lastReviewedAt", Kind.NULLABLE_TIMESTAMP, "revision", Kind.COUNT,
+                            "active", Kind.BOOL, "reviewStatus", Kind.REVIEW_STATUS);
+            case AUTHORIZATION_REVIEW_DECISION -> fields(
+                    "authorizationType", Kind.AUTHORIZATION_TYPE, "grantId", Kind.ID,
+                    "revision", Kind.COUNT, "spaceId", Kind.NULLABLE_ID, "documentId", Kind.NULLABLE_ID,
+                    "userId", Kind.NULLABLE_ID, "roleId", Kind.NULLABLE_ID,
+                    "principalType", Kind.PRINCIPAL_TYPE, "principalId", Kind.NULLABLE_ID,
+                    "permission", Kind.ACL_PERMISSION, "expiresAt", Kind.NULLABLE_TIMESTAMP,
+                    "reviewDueAt", Kind.NULLABLE_TIMESTAMP, "lastReviewedAt", Kind.NULLABLE_TIMESTAMP,
+                    "authorizationStatus", Kind.AUTHORIZATION_STATUS, "reviewStatus", Kind.REVIEW_STATUS,
+                    "action", Kind.REVIEW_ACTION, "expectedRevision", Kind.COUNT,
+                    "reviewCycleDays", Kind.REVIEW_CYCLE_DAYS);
             case DOCUMENT_RELOCATE ->
                     fields("spaceId", Kind.ID, "clearedExceptionCount", Kind.COUNT, "clearanceBlockedPrincipalCount",
                             Kind.COUNT, "categoryId", Kind.NULLABLE_ID, "metadataVersion", Kind.COUNT);
@@ -235,6 +293,10 @@ public class AuditSummaryProjector {
                 && Set.of(3, 6, 12, 24).contains(value.intValue())) {
             return value.longValue();
         }
+        if (kind == Kind.REVIEW_CYCLE_DAYS && value.isIntegralNumber() && value.canConvertToInt()
+                && Set.of(90, 180, 365).contains(value.intValue())) {
+            return value.longValue();
+        }
         if ((kind == Kind.ID || kind == Kind.COUNT || kind == Kind.LEVEL) && value.isIntegralNumber() && value.canConvertToLong()) {
             long number = value.longValue();
             if (number >= (kind == Kind.ID ? 1 : 0) && (kind != Kind.LEVEL || number <= Short.MAX_VALUE)) return number;
@@ -250,10 +312,29 @@ public class AuditSummaryProjector {
                     return text;
                 }
             }
+            if (kind == Kind.TIMESTAMP || kind == Kind.NULLABLE_TIMESTAMP) {
+                var timestamp = java.time.OffsetDateTime.parse(text);
+                if (timestamp.getYear() >= 1900 && timestamp.getYear() <= 2999) {
+                    return timestamp.toInstant().toString();
+                }
+            }
             if (kind == Kind.UNTIL_KIND && Set.of("UNDECLARED", "OPEN_ENDED", "DATE").contains(text)) {
                 return text;
             }
             if (kind == Kind.PUBLICATION_POLICY && Set.of("AUTO", "REVIEW_REQUIRED").contains(text)) return text;
+            if (kind == Kind.REVIEW_STATUS
+                    && Set.of("PENDING", "UPCOMING_REVIEW", "REVIEW_DUE", "CONFIRMED", "EXPIRED",
+                    "NOT_EVALUATED").contains(text)) {
+                return text;
+            }
+            if (kind == Kind.AUTHORIZATION_TYPE
+                    && Set.of("SPACE_ACL", "DOCUMENT_ACL", "USER_ROLE").contains(text)) return text;
+            if (kind == Kind.AUTHORIZATION_STATUS && Set.of("ACTIVE", "EXPIRED", "REVOKED").contains(text)) {
+                return text;
+            }
+            if (kind == Kind.REVIEW_ACTION
+                    && Set.of("CONFIRMED", "REVOKED", "REVIEW_CYCLE_CHANGED").contains(text)) return text;
+            if (kind == Kind.PRINCIPAL_TYPE && Set.of("USER", "ROLE", "DEPT").contains(text)) return text;
             if (kind == Kind.FUNCTIONAL_PERMISSION && PERMISSIONS.contains(text)) return text;
             if (kind == Kind.ACL_PERMISSION && Set.of("view", "download", "edit", "review", "comment", "manage").contains(text)) return text;
             if (kind == Kind.DEAD_LETTER_STATUS && Set.of("OPEN", "REPLAYED", "RESOLVED").contains(text)) return text;
@@ -310,6 +391,28 @@ public class AuditSummaryProjector {
         }
     }
 
-    private enum Kind {ID, NULLABLE_ID, IDS, CHANGED_FIELDS, TERM_FIELDS, CORRECTION_FIELDS, COUNT, LEVEL, BOOL, FUNCTIONAL_PERMISSION, ACL_PERMISSION, PRINCIPAL, DEAD_LETTER_STATUS,
-        SSO_PLATFORM, SSO_RESULT, PUBLICATION_POLICY, DATE, UNTIL_KIND, CYCLE, CARD_STATE, CARD_FIELDS}
+    private static void validateAuthorizationReview(IdentityAuditRecord row, JsonNode after) {
+        if (!AuditScope.AUTHORIZATION_REVIEW_DECISION.targetType().equals(row.getTargetType())
+                || row.getTargetId() == null || row.getTargetId() <= 0
+                || !after.has("grantId") || !after.get("grantId").canConvertToLong()
+                || after.get("grantId").longValue() != row.getTargetId()
+                || !after.has("authorizationType") || !after.has("action") || !after.get("action").isTextual()) {
+            throw new IllegalArgumentException();
+        }
+        String operation = switch (after.get("action").textValue()) {
+            case "CONFIRMED" -> "review-confirm";
+            case "REVOKED" -> "review-revoke";
+            case "REVIEW_CYCLE_CHANGED" -> "review-cycle-change";
+            default -> throw new IllegalArgumentException();
+        };
+        if (!operation.equals(row.getOperation())) {
+            throw new IllegalArgumentException();
+        }
+    }
+
+    private enum Kind {ID, NULLABLE_ID, IDS, CHANGED_FIELDS, TERM_FIELDS, CORRECTION_FIELDS, COUNT, LEVEL, BOOL,
+        FUNCTIONAL_PERMISSION, ACL_PERMISSION, PRINCIPAL, DEAD_LETTER_STATUS, SSO_PLATFORM, SSO_RESULT,
+        PUBLICATION_POLICY, DATE, TIMESTAMP, NULLABLE_TIMESTAMP, REVIEW_STATUS, REVIEW_CYCLE_DAYS,
+        AUTHORIZATION_TYPE, AUTHORIZATION_STATUS, REVIEW_ACTION, PRINCIPAL_TYPE,
+        UNTIL_KIND, CYCLE, CARD_STATE, CARD_FIELDS}
 }

@@ -2,6 +2,8 @@ package com.zhishiku.kb.app.space.model;
 
 import com.zhishiku.kb.common.security.PrincipalType;
 
+import java.time.OffsetDateTime;
+
 /**
  * 空间授权行。{@code principalKey} 是 DDL 生成列的投影，用于响应与审计。
  */
@@ -14,6 +16,12 @@ public class SpaceAclRecord {
     private String permission;
     private String principalKey;
     private String principalName;
+    private OffsetDateTime expiresAt;
+    private OffsetDateTime reviewDueAt;
+    private OffsetDateTime lastReviewedAt;
+    private Long revision;
+    private Boolean active;
+    private String reviewStatus;
 
     public Long getId() {
         return id;
@@ -69,6 +77,54 @@ public class SpaceAclRecord {
 
     public void setPrincipalName(String principalName) {
         this.principalName = principalName;
+    }
+
+    public OffsetDateTime getExpiresAt() {
+        return expiresAt;
+    }
+
+    public void setExpiresAt(OffsetDateTime expiresAt) {
+        this.expiresAt = expiresAt;
+    }
+
+    public OffsetDateTime getReviewDueAt() {
+        return reviewDueAt;
+    }
+
+    public void setReviewDueAt(OffsetDateTime reviewDueAt) {
+        this.reviewDueAt = reviewDueAt;
+    }
+
+    public OffsetDateTime getLastReviewedAt() {
+        return lastReviewedAt;
+    }
+
+    public void setLastReviewedAt(OffsetDateTime lastReviewedAt) {
+        this.lastReviewedAt = lastReviewedAt;
+    }
+
+    public Long getRevision() {
+        return revision;
+    }
+
+    public void setRevision(Long revision) {
+        this.revision = revision;
+    }
+
+    public Boolean getActive() {
+        return active;
+    }
+
+    public void setActive(Boolean active) {
+        this.active = active;
+    }
+
+    public String getReviewStatus() {
+        return reviewStatus;
+    }
+
+    public void setReviewStatus(String reviewStatus) {
+        this.reviewStatus = reviewStatus;
     }
 
     public PrincipalType principalTypeEnum() {

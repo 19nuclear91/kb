@@ -2,6 +2,7 @@ package com.zhishiku.kb.app.space.web;
 
 import com.zhishiku.kb.app.space.model.SpaceAclBatchGrantResult;
 import com.zhishiku.kb.app.space.model.SpaceAclBatchRevokeResult;
+import com.zhishiku.kb.app.space.model.SpaceAclDeadlineResult;
 import com.zhishiku.kb.app.space.service.SpaceAclService;
 import com.zhishiku.kb.app.space.service.SpaceAuthorizer;
 import com.zhishiku.kb.app.space.service.SpaceQueryService;
@@ -9,6 +10,7 @@ import com.zhishiku.kb.app.space.service.SpaceWriteService;
 import com.zhishiku.kb.app.space.web.dto.SpaceAclGrantRequest;
 import com.zhishiku.kb.app.space.web.dto.SpaceAclBatchGrantRequest;
 import com.zhishiku.kb.app.space.web.dto.SpaceAclBatchRevokeRequest;
+import com.zhishiku.kb.app.space.web.dto.SpaceAclDeadlineRequest;
 import com.zhishiku.kb.app.space.web.dto.SpaceAclRevokeRequest;
 import com.zhishiku.kb.app.space.web.dto.SpaceArchiveRequest;
 import com.zhishiku.kb.app.space.web.dto.SpaceCreateRequest;
@@ -20,6 +22,10 @@ import com.zhishiku.kb.common.security.SpaceAclGrantResult;
 import com.zhishiku.kb.common.security.SpaceAclSummary;
 import com.zhishiku.kb.common.security.SpaceSummary;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
@@ -28,6 +34,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -179,14 +186,23 @@ public class SpaceController {
 
     @GetMapping("/{spaceId}/acl")
     @Operation(summary = "列出空间授权",
-            description = "需要该空间的 manage。返回每条授权的主体类型、主体、权限位与主体名")
+            description = "需要该空间的 manage。返回每条授权的主体类型、主体、权限位、期限、修订和复核状态；已到期条目保留为管理历史")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "返回空间授权的最小管理投影，expiresAt 为空表示永久授权"),
+            @ApiResponse(responseCode = "403", description = "当前用户无权管理目标空间"),
+            @ApiResponse(responseCode = "404", description = "目标空间不存在或当前用户无权管理")
+    })
     /**
      * 列出空间当前的直接授权条目。
      *
      * @param spaceId 空间内部 ID
      * @return 授权条目列表，包含主体类型、主体 ID、权限位和主体显示名
      */
-    public R<List<SpaceAclSummary>> listAcl(@PathVariable @Positive long spaceId) {
+    public R<List<SpaceAclSummary>> listAcl(
+            @Parameter(name = "spaceId", in = ParameterIn.PATH, description = "目标空间正整数 ID", required = true)
+            @PathVariable
+            @Positive
+            long spaceId) {
         return R.ok(acls.list(spaceId));
     }
 
@@ -196,7 +212,13 @@ public class SpaceController {
                     + "review 只表示审核人池成员资格，comment 只表示发表评论资格，两者都不隐含 view、download、edit 或足够密级。"
                     + "manage 的授予需要 space:grant-manage。"
                     + "授权不修改任何主体的密级，因此响应会回执因密级而当前不生效的主体数量，"
-                    + "并且重复授予同一条授权是幂等的")
+                    + "可选设置到期时间及 90/180/365 天复核周期；未到期重复授予不改期，已到期条目使用新请求意图生成新修订。")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "返回实际授权期限、修订和复核状态；重复授予不修改未到期授权"),
+            @ApiResponse(responseCode = "400", description = "授权主体、权限位、到期时间、复核周期或请求标识无效"),
+            @ApiResponse(responseCode = "403", description = "缺少目标空间管理或 manage 授予资格"),
+            @ApiResponse(responseCode = "409", description = "授权状态变化或请求标识绑定到其他操作")
+    })
     /**
      * 为用户、角色或部门授予空间权限。
      *
@@ -205,22 +227,72 @@ public class SpaceController {
      * @param header 请求头 {@code X-Request-Id}；当请求体未提供标识时作为回退值
      * @return 授权条目、是否已经存在以及因密级暂时无法生效的主体数量
      */
-    public R<SpaceAclGrantResult> grantAcl(@PathVariable @Positive long spaceId,
-                                           @Valid @RequestBody SpaceAclGrantRequest request,
-                                           @RequestHeader(value = "X-Request-Id", required = false) String header) {
+    public R<SpaceAclGrantResult> grantAcl(
+            @Parameter(name = "spaceId", in = ParameterIn.PATH, description = "目标空间正整数 ID", required = true)
+            @PathVariable
+            @Positive
+            long spaceId,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(description = "授予主体、权限位、可选到期时刻和复核周期", required = true)
+            @Valid
+            @RequestBody
+            SpaceAclGrantRequest request,
+            @Parameter(name = "X-Request-Id", in = ParameterIn.HEADER, description = "授权意图幂等标识；可由请求体 requestId 提供", required = false)
+            @RequestHeader(value = "X-Request-Id", required = false)
+            String header) {
         return R.ok(acls.grant(spaceId, request.principalType(), request.principalId(),
-                request.permission(), null, requestId(request.requestId(), header)));
+                request.permission(), request.expiresAt(), request.reviewCycleDays(), null,
+                requestId(request.requestId(), header)));
     }
 
     @PostMapping("/{spaceId}/acl/batch")
     @Operation(summary = "批量授予空间访问权",
             description = "同一事务内授予最多 50 个主体与 6 个权限位的笛卡尔积；全部校验通过才写入。"
                     + "包含 manage 时整批要求 space:grant-manage，否则要求空间 manage 或 space:manage-all。"
-                    + "必须携带 X-Request-Id，重放返回首次逐条回执；授权不修改主体密级。")
-    public R<SpaceAclBatchGrantResult> grantAclBatch(@PathVariable @Positive long spaceId,
-                                                     @RequestBody SpaceAclBatchGrantRequest request,
-                                                     @RequestHeader(value = "X-Request-Id", required = false) String header) {
-        return R.ok(acls.grantBatch(spaceId, request.principals(), request.permissions(), requestId(null, header)));
+                    + "必须携带 X-Request-Id，整批可选使用同一到期时间与复核周期，重放返回首次逐条回执；授权不修改主体密级。")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "返回逐条修订、期限和复核日期；已存在的未到期条目不改期"),
+            @ApiResponse(responseCode = "400", description = "主体、权限位、期限、周期、请求标识或批量范围无效"),
+            @ApiResponse(responseCode = "403", description = "缺少目标空间管理或 manage 授予资格"),
+            @ApiResponse(responseCode = "409", description = "请求标识已绑定到另一批次意图")
+    })
+    public R<SpaceAclBatchGrantResult> grantAclBatch(
+            @Parameter(name = "spaceId", in = ParameterIn.PATH, description = "目标空间正整数 ID", required = true)
+            @PathVariable
+            @Positive
+            long spaceId,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(description = "主体与权限位的笛卡尔积，以及对整批生效的可选期限和复核周期", required = true)
+            @Valid
+            @RequestBody
+            SpaceAclBatchGrantRequest request,
+            @Parameter(name = "X-Request-Id", in = ParameterIn.HEADER, description = "整批授权意图幂等标识", required = true)
+            @RequestHeader(value = "X-Request-Id")
+            String header) {
+        return R.ok(acls.grantBatch(spaceId, request.principals(), request.permissions(), request.expiresAt(),
+                request.reviewCycleDays(), requestId(null, header)));
+    }
+
+    @PutMapping("/{spaceId}/acl/deadline")
+    @Operation(summary = "修改单条空间授权期限", description = "显式修改一条空间 ACL 的到期时刻；必须提交当前修订号和 X-Request-Id。复核日期和最近确认时间保持不变，缩短期限时复核日期最多截断到新到期日。manage 变更仍要求 space:grant-manage；已过期授权必须通过新的授予请求重建。")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "期限变更成功或匹配幂等重放，返回实际授权修订及复核状态"),
+            @ApiResponse(responseCode = "400", description = "到期时间或请求标识无效"),
+            @ApiResponse(responseCode = "403", description = "缺少目标空间管理或 manage 授权管理资格"),
+            @ApiResponse(responseCode = "404", description = "空间或授权条目不存在"),
+            @ApiResponse(responseCode = "409", description = "授权修订冲突、授权已过期或请求标识绑定到其他意图")
+    })
+    public R<SpaceAclDeadlineResult> changeAclDeadline(
+            @Parameter(name = "spaceId", in = ParameterIn.PATH, description = "目标空间正整数 ID", required = true)
+            @PathVariable
+            @Positive
+            long spaceId,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(description = "期限变更的主体、权限位、期望修订与到期时刻", required = true)
+            @Valid
+            @RequestBody
+            SpaceAclDeadlineRequest request,
+            @Parameter(name = "X-Request-Id", in = ParameterIn.HEADER, description = "用于幂等回放的请求标识；可由请求体 requestId 提供", required = false)
+            @RequestHeader(value = "X-Request-Id", required = false)
+            String header) {
+        return R.ok(acls.changeDeadline(spaceId, request, requestId(request.requestId(), header)));
     }
 
     @PostMapping("/{spaceId}/acl/batch-revoke")

@@ -26,7 +26,7 @@ public interface LifecycleMapper extends LifecycleAssignments {
     @Select("""
             SELECT COALESCE(max(a.id), 0) FROM sys_identity_audit a
              WHERE (a.target_type = 'user' AND a.target_id = #{userId}
-                    AND a.operation_scope IN ('USER_ROLE_ASSIGN', 'USER_ROLE_REVOKE'))
+                    AND a.operation_scope IN ('USER_ROLE_ASSIGN', 'USER_ROLE_REVOKE', 'USER_ROLE_DEADLINE_CHANGE'))
                 OR (a.target_type = 'role' AND a.target_id IN (SELECT role_id FROM sys_user_role WHERE user_id = #{userId})
                     AND a.operation_scope IN ('ROLE_RENAME', 'ROLE_PERMISSION_GRANT', 'ROLE_PERMISSION_REVOKE'))
             """)

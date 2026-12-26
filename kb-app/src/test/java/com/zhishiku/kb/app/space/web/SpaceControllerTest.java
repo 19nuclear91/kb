@@ -4,11 +4,13 @@ import com.zhishiku.kb.app.config.GlobalExceptionHandler;
 import com.zhishiku.kb.app.space.model.SpaceAclBatchGrantResult;
 import com.zhishiku.kb.app.space.model.SpaceAclBatchRevokeItem;
 import com.zhishiku.kb.app.space.model.SpaceAclBatchRevokeResult;
+import com.zhishiku.kb.app.space.model.SpaceAclDeadlineResult;
 import com.zhishiku.kb.app.space.model.SpaceAclPrincipal;
 import com.zhishiku.kb.app.space.service.SpaceAclService;
 import com.zhishiku.kb.app.space.service.SpaceAuthorizer;
 import com.zhishiku.kb.app.space.service.SpaceQueryService;
 import com.zhishiku.kb.app.space.service.SpaceWriteService;
+import com.zhishiku.kb.app.space.web.dto.SpaceAclDeadlineRequest;
 import com.zhishiku.kb.common.security.IdentityErrorCode;
 import com.zhishiku.kb.common.security.IdentityException;
 import com.zhishiku.kb.common.security.PrincipalType;
@@ -23,12 +25,14 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.validation.beanvalidation.LocalValidatorFactoryBean;
 
 import java.util.List;
+import java.time.OffsetDateTime;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -38,8 +42,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * 空间管理接口的错误语义：403 / 404 / 409 必须如实返回，
@@ -139,7 +145,8 @@ class SpaceControllerTest {
     @Test
     void grantingWhitelistedPermissionReturnsReceipt() throws Exception {
         when(acls.grant(eq(1L), eq(PrincipalType.DEPT), eq(2L),
-                eq("edit"), any(), eq("req-5")))
+                eq("edit"), ArgumentMatchers.nullable(java.time.OffsetDateTime.class),
+                ArgumentMatchers.nullable(Integer.class), ArgumentMatchers.isNull(), eq("req-5")))
                 .thenReturn(new SpaceAclGrantResult(
                         new SpaceAclSummary(
                                 9L, 1L, PrincipalType.DEPT,
@@ -157,7 +164,9 @@ class SpaceControllerTest {
 
     @Test
     void grantingUnexecutedPermissionBitReturnsBadRequest() throws Exception {
-        when(acls.grant(eq(1L), any(), eq(2L), eq("approve"), any(), eq("req-6")))
+        when(acls.grant(eq(1L), any(), eq(2L), eq("approve"),
+                ArgumentMatchers.nullable(java.time.OffsetDateTime.class), ArgumentMatchers.nullable(Integer.class),
+                ArgumentMatchers.isNull(), eq("req-6")))
                 .thenThrow(IdentityException.badRequest(
                         "权限位 approve 不被支持，可授予的权限位仅为 view、download、edit、review、comment（manage 需 space:grant-manage）"));
 
@@ -170,7 +179,9 @@ class SpaceControllerTest {
 
     @Test
     void grantingManageBySpaceManagerReturnsForbidden() throws Exception {
-        when(acls.grant(eq(1L), any(), eq(2L), eq("manage"), any(), eq("req-7")))
+        when(acls.grant(eq(1L), any(), eq(2L), eq("manage"),
+                ArgumentMatchers.nullable(java.time.OffsetDateTime.class), ArgumentMatchers.nullable(Integer.class),
+                ArgumentMatchers.isNull(), eq("req-7")))
                 .thenThrow(IdentityException.forbidden("该操作仅限全局身份管理员"));
 
         mvc().perform(post("/api/admin/spaces/1/acl")
@@ -190,7 +201,7 @@ class SpaceControllerTest {
                         new SpaceAclBatchGrantResult.Item(PrincipalType.USER, Long.MAX_VALUE, "download", false),
                         new SpaceAclBatchGrantResult.Item(PrincipalType.DEPT, 2, "view", false),
                         new SpaceAclBatchGrantResult.Item(PrincipalType.DEPT, 2, "download", false)), 3, 1, 1, false);
-        when(acls.grantBatch(1L, principals, permissions, "batch")).thenReturn(result);
+        when(acls.grantBatch(1L, principals, permissions, null, null, "batch")).thenReturn(result);
         mvc().perform(post("/api/admin/spaces/1/acl/batch")
                         .contentType(MediaType.APPLICATION_JSON).header("X-Request-Id", "batch")
                         .content("""
@@ -206,8 +217,8 @@ class SpaceControllerTest {
                 .andExpect(jsonPath("$.data.alreadyGrantedCount").value(1))
                 .andExpect(jsonPath("$.data.clearanceBlockedPrincipalCount").value(1))
                 .andExpect(jsonPath("$.data.replayed").value(false));
-        verify(acls).grantBatch(1L, principals, permissions, "batch");
-        verify(acls, never()).grant(anyLong(), any(), anyLong(), anyString(), any(), anyString());
+        verify(acls).grantBatch(1L, principals, permissions, null, null, "batch");
+        verify(acls, never()).grant(anyLong(), any(), anyLong(), anyString(), any(), any(), any(), anyString());
     }
 
     @Test
@@ -220,6 +231,49 @@ class SpaceControllerTest {
                 .andExpect(status().isBadRequest());
         mvc.perform(post("/api/admin/spaces/1/acl/batch").contentType(MediaType.APPLICATION_JSON)
                         .header("X-Request-Id", " ").content(body)).andExpect(status().isBadRequest());
+        verifyNoInteractions(acls);
+    }
+
+    @Test
+    void deadlineRouteBindsExpectedRevisionAndReturnsUpdatedProjection() throws Exception {
+        OffsetDateTime expiry = OffsetDateTime.parse("2027-03-01T12:00:00Z");
+        OffsetDateTime reviewDueAt = OffsetDateTime.parse("2027-02-15T12:00:00Z");
+        var summary = new SpaceAclSummary(9L, 1L, PrincipalType.USER, 8L, "1:8", "用户", "view",
+                expiry, reviewDueAt, null, 4L, true, "UPCOMING_REVIEW");
+        when(acls.changeDeadline(eq(1L), any(SpaceAclDeadlineRequest.class), eq("deadline-1")))
+                .thenReturn(new SpaceAclDeadlineResult(summary, true, false));
+
+        mvc().perform(put("/api/admin/spaces/1/acl/deadline")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-Request-Id", "deadline-1")
+                        .content("""
+                                {"principalType":"USER","principalId":8,"permission":"view",
+                                 "expectedRevision":3,"expiresAt":"2027-03-01T12:00:00Z"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.changed").value(true))
+                .andExpect(jsonPath("$.data.replayed").value(false))
+                .andExpect(jsonPath("$.data.acl.revision").value(4))
+                .andExpect(jsonPath("$.data.acl.active").value(true))
+                .andExpect(jsonPath("$.data.acl.reviewStatus").value("UPCOMING_REVIEW"));
+
+        var request = org.mockito.ArgumentCaptor.forClass(SpaceAclDeadlineRequest.class);
+        verify(acls).changeDeadline(eq(1L), request.capture(), eq("deadline-1"));
+        assertThat(request.getValue().expectedRevision()).isEqualTo(3L);
+        assertThat(request.getValue().expiresAt()).isEqualTo(expiry);
+        verifyNoMoreInteractions(acls);
+    }
+
+    @Test
+    void deadlineRouteRejectsInvalidRevisionBeforeCallingService() throws Exception {
+        mvc().perform(put("/api/admin/spaces/1/acl/deadline")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-Request-Id", "deadline-invalid")
+                        .content("""
+                                {"principalType":"USER","principalId":8,"permission":"view",
+                                 "expectedRevision":0,"expiresAt":null}
+                                """))
+                .andExpect(status().isBadRequest());
         verifyNoInteractions(acls);
     }
 
@@ -356,7 +410,7 @@ class SpaceControllerTest {
         for (var error : List.of(IdentityException.badRequest("主体重复"), IdentityException.forbidden("无权授予 manage"),
                 IdentityException.disabled("用户已停用"), IdentityException.notFound("空间不可访问"),
                 IdentityException.conflict(IdentityErrorCode.CONFLICT, "审计冲突"))) {
-            doThrow(error).when(acls).grantBatch(eq(1L), any(), any(), eq("batch"));
+            doThrow(error).when(acls).grantBatch(eq(1L), any(), any(), any(), any(), eq("batch"));
             mvc.perform(post("/api/admin/spaces/1/acl/batch").contentType(MediaType.APPLICATION_JSON)
                             .header("X-Request-Id", "batch").content("""
                                     {"principals":[{"principalType":"USER","principalId":2}],"permissions":["view"]}

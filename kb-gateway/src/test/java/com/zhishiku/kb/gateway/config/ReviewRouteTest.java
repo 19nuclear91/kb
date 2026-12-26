@@ -39,7 +39,9 @@ class ReviewRouteTest {
             for (var route : routes) {
                 var definition = route.getPredicates().stream().filter(item -> item.getName().equals("Path")).findFirst().orElseThrow();
                 var predicate = new PathRoutePredicateFactory().apply(new PathRoutePredicateFactory.Config().setPatterns(new ArrayList<>(definition.getArgs().values())));
-                for (String path : List.of("/api/reviews", "/api/reviews/invalid", "/api/documents/7/versions/8/comments",
+                for (String path : List.of("/api/reviews", "/api/reviews/invalid",
+                        "/api/admin/authorization-reviews", "/api/admin/authorization-reviews/SPACE_ACL/31/confirm",
+                        "/api/admin/authorization-reviews/USER_ROLE/44/revoke", "/api/documents/7/versions/8/comments",
                         "/api/documents/7/versions/8/diff", "/api/documents/7/versions/8/change-note",
                         "/api/documents/7/versions/8/change-note/history",
                         "/api/documents/7/versions/8/comments/00000000-0000-0000-0000-000000000001/replies",

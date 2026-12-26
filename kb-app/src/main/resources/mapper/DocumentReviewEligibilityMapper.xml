@@ -3,18 +3,22 @@
 <mapper namespace="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper">
     <sql id="userKeys">
         SELECT '1:' || u.id
-        UNION ALL SELECT '2:' || ur.role_id FROM sys_user_role ur WHERE ur.user_id = u.id
+        UNION ALL SELECT '2:' || ur.role_id FROM sys_user_role ur
+            WHERE ur.user_id = u.id AND (ur.expires_at IS NULL OR ur.expires_at &gt; statement_timestamp())
         UNION ALL SELECT '3:' || ancestor FROM unnest(string_to_array(trim(both '/' from dept.path), '/')) ancestor
         WHERE ancestor &lt;&gt; ''
     </sql>
     <sql id="viewGrant">
         (EXISTS (SELECT 1 FROM kb_space_acl a WHERE a.space_id = d.space_id AND a.permission = 'view'
+            AND (a.expires_at IS NULL OR a.expires_at &gt; statement_timestamp())
             AND a.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
         OR EXISTS (SELECT 1 FROM kb_document_acl a WHERE a.doc_id = d.id AND a.permission = 'view'
+            AND (a.expires_at IS NULL OR a.expires_at &gt; statement_timestamp())
             AND a.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>)))
     </sql>
     <sql id="reviewGrant">
         EXISTS (SELECT 1 FROM kb_space_acl a WHERE a.space_id = d.space_id AND a.permission = 'review'
+            AND (a.expires_at IS NULL OR a.expires_at &gt; statement_timestamp())
             AND a.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
     </sql>
     <!--

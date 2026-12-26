@@ -23,6 +23,8 @@ import com.zhishiku.kb.common.security.IdentityException;
 import com.zhishiku.kb.common.security.IdentitySummary;
 import com.zhishiku.kb.common.security.RoleSummary;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -146,7 +148,7 @@ public class IdentityManagementController {
      * 角色取值来自服务端角色表，不接受调用方声明。
      *
      * @param userId  目标用户内部 ID
-     * @param request 角色内部 ID 与请求幂等标识
+     * @param request 角色内部 ID、可选管理绑定期限及请求幂等标识
      * @param header  请求头 {@code X-Request-Id}；当请求体未提供标识时作为回退值
      * @return 空成功响应
      */
@@ -154,18 +156,32 @@ public class IdentityManagementController {
     @Operation(summary = "分配角色", description = """
             受对应操作的功能权限保护。角色取值必须来自服务端角色表；\
             重复分配同一角色是幂等成功，不视为错误。必须携带 X-Request-Id（或请求体 requestId）；\
-            重复提交同一标识至多执行一次。分配在下一次请求即生效。""")
+            对权限目录标记为管理范围的角色可选设置 expiresAt 与复核周期；普通角色不接受期限。\
+            重复提交同一标识须绑定相同用户、角色与期限意图；分配在下一次请求即生效。""")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "分配成功（含重复分配的幂等成功）"),
             @ApiResponse(responseCode = "400", description = "缺少请求标识，或角色不存在于服务端角色表"),
             @ApiResponse(responseCode = "403", description = "缺少全局身份管理资格"),
             @ApiResponse(responseCode = "404", description = "目标用户不存在")
     })
-    public R<Void> assignRole(@PathVariable @Positive long userId,
-                              @Valid @RequestBody RoleAssignmentRequest request,
-                              @RequestHeader(value = "X-Request-Id", required = false) String header) {
+    public R<Void> assignRole(
+                              @Parameter(name = "userId", in = ParameterIn.PATH, description = "目标用户内部正整数 ID",
+                                      required = true)
+                              @PathVariable
+                              @Positive
+                              long userId,
+                              @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                                      description = "角色 ID、管理绑定可选期限与复核周期、幂等标识", required = true)
+                              @Valid
+                              @RequestBody
+                              RoleAssignmentRequest request,
+                              @Parameter(name = "X-Request-Id", in = ParameterIn.HEADER,
+                                      description = "同一意图重试时保持不变；可由请求体 requestId 代替", required = false)
+                              @RequestHeader(value = "X-Request-Id", required = false)
+                              String header) {
         long actor = authorizer.require(Permission.IDENTITY_ROLE_ASSIGN);
-        identities.assignRole(userId, request.roleId(), actor, requestId(request.requestId(), header));
+        identities.assignRole(userId, request.roleId(), request.expiresAt(), request.reviewCycleDays(), actor,
+                requestId(request.requestId(), header));
         return R.ok();
     }
 

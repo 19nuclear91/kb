@@ -83,6 +83,11 @@ logging:
     com.zhishiku.kb.app.mapper.subscription: "OFF"
 
 kb:
+  authorization-review:
+    # 临时授权只允许收紧到 365 天以内；授权边界由 PostgreSQL statement_timestamp() 判定。
+    maximum-grant-days: ${KB_AUTHORIZATION_REVIEW_MAXIMUM_GRANT_DAYS:365}
+    default-review-cycle-days: ${KB_AUTHORIZATION_REVIEW_DEFAULT_REVIEW_CYCLE_DAYS:365}
+    upcoming-window-days: ${KB_AUTHORIZATION_REVIEW_UPCOMING_WINDOW_DAYS:30}
   health:
     scan:
       min-cosine-similarity: ${KB_HEALTH_SCAN_MIN_COSINE_SIMILARITY:}

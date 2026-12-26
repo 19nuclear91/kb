@@ -4,19 +4,19 @@
 
 ## 错误投影白名单
 
-只有下列 15 个 `/api/admin/identity` 写入口（方法与路由模板同时精确匹配）在已识别领域失败时增加顶层 `reasonCode`：
+只有下列 16 个 `/api/admin/identity` 写入口（方法与路由模板同时精确匹配）在已识别领域失败时增加顶层 `reasonCode`：
 
 | 方法 | 路由模板 |
 | --- | --- |
 | POST | `/users` |
 | PATCH | `/users/{userId}/department`、`/users/{userId}/enabled`、`/users/{userId}/password`、`/users/{userId}/clearance` |
-| POST / DELETE | `/users/{userId}/roles`、`/users/{userId}/roles/{roleId}` |
+| POST / DELETE / PUT | `/users/{userId}/roles`、`/users/{userId}/roles/{roleId}`、`/users/{userId}/roles/{roleId}/deadline` |
 | POST | `/departments` |
 | PATCH | `/departments/{departmentId}/name`、`/departments/{departmentId}/parent`、`/departments/{departmentId}/enabled` |
 | POST / PATCH / DELETE | `/roles`、`/roles/{roleId}`、`/roles/{roleId}` |
 | PUT | `/roles/{roleId}/permissions` |
 
-以下入口保持原错误响应：两个身份管理控制器的全部读取、`/users/{userId}/external-identities` 写入、整个旧 `/api/identity` 别名，以及其他控制器（即使路径前缀相同）。实现位于 `IdentityManagementFeedbackAdvice`，只作用于 `IdentityManagementController` 与 `RoleManagementController`，未命中时交回 `GlobalExceptionHandler.handleIdentity`。
+以下入口保持原错误响应：身份管理控制器的全部读取、`/users/{userId}/external-identities` 写入、整个旧 `/api/identity` 别名，以及其他控制器（即使路径前缀相同）。实现位于 `IdentityManagementFeedbackAdvice`，作用于 `IdentityManagementController`、`RoleBindingDeadlineController` 与 `RoleManagementController`，未命中时交回 `GlobalExceptionHandler.handleIdentity`。
 
 响应示例：
 
@@ -34,6 +34,7 @@
 | `DEPARTMENT_NOT_EMPTY` | 409 | 停用部门时仍有启用子部门或用户 | 先处理启用成员或子部门 |
 | `ROLE_IN_USE` | 409 | 删除角色时仍有用户绑定或空间/文档授权 | 先处理引用，不提供强制删除 |
 | `LAST_MANAGER_REQUIRED` | 409 | 解绑角色、停用用户或撤销角色权限会失去最后一名合格管理员 | 保留其他合格管理员 |
+| `EMERGENCY_MANAGER_REQUIRED` | 409 | 变更会移除生命周期保护要求的最后一名本地应急管理员 | 保留独立本地应急管理员绑定 |
 | `IDENTIFIER_CONFLICT` | 409 | 创建时用户名、部门编码或角色 code 预检查命中 | 在创建表单提示已存在 |
 | `INVALID_HIERARCHY` / `INVALID_PARENT` | 409 | 部门层级检查 | 读取后重新确认层级 |
 | `CONFLICT` | 409 | 其余无法可靠细分的冲突 | 读取后重新确认 |
@@ -87,8 +88,8 @@
 | 账号启停 | `identity:user:write` | — |
 | 重置密码 | `identity:user:password` | — |
 | 调整他人密级 | `identity:clearance:write`；目标不是本人 | — |
-| 分配用户角色 | `identity:role:assign` | `identity:role:read` |
-| 解除已读取的用户角色绑定 | `identity:role:assign` | — |
+| 分配用户角色及管理绑定期限 | `identity:role:assign` | `identity:role:read` |
+| 解除已读取的用户角色绑定、修改管理绑定期限 | `identity:role:assign` | — |
 | 部门新建、改名、移动、启停 | `identity:dept:write` | 页面本身需 `identity:dept:read` |
 | 角色新建、改名、删除、单项授权/撤权 | `identity:role:write` | 页面本身需 `identity:role:read` |
 
@@ -97,11 +98,11 @@
 ## 账号管理
 
 - 检索：关键词匹配用户名或显示名，最多 128 个字符，不能含控制字符，不写入地址栏。主部门条件只精确匹配账号的主部门，不包含子部门；状态可选启用或停用。改变条件会清空已读游标，按“继续读取”追加后续页，不显示总数。
-- 详情：显示用户名、显示名、主部门、密级和状态，停用账号同样可查看。绑定角色只显示角色名称与 code，可分页继续读取，不展开角色权限详情、外部身份或审计。
+- 详情：显示用户名、显示名、主部门、密级和状态，停用账号同样可查看。角色绑定可分页继续读取；服务端按权限目录标记的管理范围返回到期时刻、复核日期、修订和有效/复核状态，普通角色保持最小摘要，不展开角色权限详情、外部身份或审计。
 - 新建账号：主部门只列启用部门，密级来自实际密级字典；初始密码输入两次，强度由服务器判定。新账号首次登录必须修改密码，角色需在创建后的详情中单独分配。
 - 主部门调整和启停：分别提交，各自携带当前 version，不夹带密级；版本冲突后重新读取再确认。停用最后一名合格管理员会被拒绝，不显示成功。
 - 重置密码：独立于账号 version，重置后该账号下次登录需修改密码。调整密级：选项来自实际字典，不能调整本人密级。
-- 角色：一次分配或解除一个角色。解除已不存在的绑定（404）或会失去最后一名合格管理员（409）时显示拒绝原因并重新读取绑定，不伪装成功。
+- 角色：一次分配或解除一个角色。服务端权限目录显式标记的管理角色可在分配时指定期限与 90/180/365 天复核周期；重复分配不改动尚有效绑定。期限独立使用 `PUT /api/admin/identity/users/{userId}/roles/{roleId}/deadline`，必须携带当前修订和 `requestId` 或 `X-Request-Id`，`expiresAt: null` 表示永久。过期绑定以新请求意图重新授予并生成新授权代次；旧请求重放不会恢复已到期权限。解除不存在的绑定（404）、修订过期（409）或会移除最后常驻全局/应急管理员保障（409）时显示拒绝原因并重新读取绑定，不伪装成功。
 - 不提供通用资料编辑、批量保存或密码回显；密码不会出现在回执、列表或详情中。
 
 ## 部门管理
@@ -117,10 +118,11 @@
 
 ## 角色管理
 
-- 角色目录只显示名称与 code，不显示成员数（没有对应查询契约）。选中角色后读取其详情与服务端完整权限目录（`/permissions`，覆盖身份、审计、解析、空间、文档、向量等全部业务）。
+- 角色目录只显示名称与 code，不显示成员数（没有对应查询契约）。选中角色后读取其详情与服务端完整权限目录（`/permissions`，覆盖身份、审计、解析、空间、文档、向量等全部业务）；详情的 `managementReviewScope` 与 `managementReviewPermissions`、目录项的 `managementReviewScope` 均直接来自服务端逐项权限分类。
 - 权限按 code 首段分组展示：`identity` 身份管理、`audit` 审计、`parse` 解析处理、`space` 知识空间、`document` 文档、`embedding` 向量与检索；未知前缀原样作为组名。分组只影响展示，勾选状态只来自角色详情的 `permissions`，`ROLE_ADMIN` 也不会被自动勾选。详情中存在目录外的已授予权限时单独列出。
+- 角色名称、code、前缀和成员推测都不参与管理复核分类。添加最后一项目录标记权限使角色首次进入范围时，服务端在同一事务中为该角色当前有效的用户绑定设置 180 天首轮复核日（到期较早时以绑定到期日为上限），保留最近复核时间并递增绑定修订；重复授权或已在范围内增加另一项标记权限不会重置周期。移除一项权限但仍留有其他标记权限时，绑定继续处于范围；移除最后一项后只退出当前范围，绑定期限和复核历史保留，角色详情不展开绑定用户或数量。
 - `knowledge:health:read`、`knowledge:health:scan` 和 `knowledge:gap:topic:manage` 是不同功能权限：雷达读取权限不含扫描启动，空间管理不含其中任何一项，主题目录管理也不含问题单 read/assign/handle。服务端仍分别核验目标空间管理、文档 view/edit 及问题单参与资格；前端入口只作为提示，不能替代服务端授权。
-- 授权与撤权逐项提交：勾选或取消勾选后先确认，确认后发送一个 `PUT /roles/{roleId}/permissions`（`permission`/`granted`），每项一个请求标识，没有批量保存或原子提交。等待确认、提交中或结果不确定时，锁定该角色的全部勾选、改名、删除和角色切换；不确定时只能按原内容重试、重新读取核对或放弃核对，不形成后台队列。成功后重新读取角色详情并核对本人权限；被拒绝时重新读取详情，勾选回到服务端事实。撤销会使系统失去最后一名合格管理员时被拒绝。
+- 授权与撤权逐项提交：勾选或取消勾选后先确认，确认后发送一个 `PUT /roles/{roleId}/permissions`（`permission`/`granted`），每项一个请求标识，没有批量保存或原子提交。等待确认、提交中或结果不确定时，锁定该角色的全部勾选、改名、删除和角色切换；不确定时只能按原内容重试、重新读取核对或放弃核对，不形成后台队列。首次进入管理复核范围时，权限变更、绑定首轮复核日和审计同事务提交，若基线更新失败则权限变更一并回滚。成功后重新读取角色详情并核对本人权限；被拒绝时重新读取详情，勾选回到服务端事实。撤销会使系统失去最后一名合格管理员时被拒绝。
 - 新建角色：code 创建后只读，新角色没有任何功能权限，需逐项授予；不提供权限模板或默认授权。改名只提交 `name`，角色接口没有 version。
 - 删除：确认后发送 `DELETE /roles/{roleId}`。仍有用户绑定或空间/文档授权引用时服务端拒绝（`ROLE_IN_USE`），界面只说明需先处理引用，不自动解除用户绑定或资源授权，也不显示引用数量。删除成功后清空详情并重新读取目录。
 - 功能权限只控制管理与操作入口，不等于空间或文档正文的阅读资格；正文可见性仍由空间/文档授权和密级决定，本页不读取资源正文，也不管理 ACL。

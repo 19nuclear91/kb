@@ -287,6 +287,7 @@ class AdminBootstrapRunnerTest {
                                 && !code.startsWith("identity:lifecycle:") && !code.startsWith("identity:emergency:")
                                 && !code.equals("operations:reports:read") && !code.startsWith("document:tag:")
                                 && !code.startsWith("knowledge:gap:")
+                                && !code.startsWith("authorization:review:")
                                 && !code.equals("knowledge:health:scan")).toList());
         when(mapper.findIdentityByUsername(USERNAME)).thenReturn(credential(31L));
         when(mapper.findIdentity(31L)).thenReturn(new IdentityRecord(31L, USERNAME, "系统管理员",
@@ -317,9 +318,11 @@ class AdminBootstrapRunnerTest {
                 && event.getFormattedMessage().contains("knowledge:gap:read")
                  && event.getFormattedMessage().contains("knowledge:gap:assign")
                  && event.getFormattedMessage().contains("knowledge:gap:handle")
-                 && event.getFormattedMessage().contains("knowledge:gap:close")
-                 && event.getFormattedMessage().contains("knowledge:health:scan")
-                 && event.getFormattedMessage().contains("knowledge:gap:topic:manage"));
+                  && event.getFormattedMessage().contains("knowledge:gap:close")
+                  && event.getFormattedMessage().contains("knowledge:health:scan")
+                  && event.getFormattedMessage().contains("knowledge:gap:topic:manage")
+                  && event.getFormattedMessage().contains("authorization:review:read")
+                  && event.getFormattedMessage().contains("authorization:review:act"));
     }
 
     private static List<UserRolePermission> qualifiedUser() {

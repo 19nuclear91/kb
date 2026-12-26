@@ -42,12 +42,56 @@ public interface RolePermissionMapper {
     @Delete("DELETE FROM sys_role_permission WHERE role_id = #{roleId} AND permission = #{permission}")
     int revokePermission(@Param("roleId") long roleId, @Param("permission") String permission);
 
+    /**
+     * 角色首次进入管理复核范围时，为尚有效的现存用户绑定建立迁移后同口径的 180 天首轮基线。
+     * 复核历史时间保留；绑定修订递增，使已有读取回执不能覆盖新的范围事实。
+     */
+    @Select("""
+            WITH candidates AS MATERIALIZED (
+                SELECT ur.grant_id, ur.expires_at, ur.review_due_at AS before_review_due_at
+                  FROM sys_user_role ur
+                 WHERE ur.role_id = #{roleId}
+                   AND (ur.expires_at IS NULL OR ur.expires_at > statement_timestamp())
+                 FOR UPDATE
+            ), updated AS (
+                UPDATE sys_user_role ur
+                   SET review_due_at = LEAST(statement_timestamp() + INTERVAL '180 days',
+                       COALESCE(ur.expires_at, 'infinity'::timestamptz)),
+                       revision = ur.revision + 1
+                  FROM candidates c
+                 WHERE ur.grant_id = c.grant_id
+                RETURNING ur.grant_id, ur.revision, ur.expires_at, ur.review_due_at
+            ), events AS (
+                INSERT INTO sys_authorization_review_event
+                    (source_kind, source_grant_id, source_revision, actor_user_id, operation_scope, request_id,
+                     action, occurred_at, before_expires_at, after_expires_at,
+                     before_review_due_at, after_review_due_at)
+                SELECT 'USER_ROLE', u.grant_id, u.revision, #{actorUserId}, #{operationScope}, #{requestId},
+                       'SCOPE_ENTERED', statement_timestamp(), c.expires_at, u.expires_at,
+                       c.before_review_due_at, u.review_due_at
+                  FROM updated u JOIN candidates c ON c.grant_id = u.grant_id
+                RETURNING id
+            )
+            SELECT count(*) FROM events
+            """)
+    int initializeManagementReviewBaseline(
+            @Param("roleId")
+            long roleId,
+            @Param("actorUserId")
+            long actorUserId,
+            @Param("operationScope")
+            String operationScope,
+            @Param("requestId")
+            String requestId
+    );
+
     @Select("""
             SELECT DISTINCT rp.permission
               FROM sys_user u
               JOIN sys_user_role ur ON ur.user_id = u.id
               JOIN sys_role_permission rp ON rp.role_id = ur.role_id
              WHERE u.id = #{userId} AND u.enabled = true
+               AND (ur.expires_at IS NULL OR ur.expires_at > statement_timestamp())
              ORDER BY rp.permission
             """)
     List<String> findUserPermissions(@Param("userId") long userId);

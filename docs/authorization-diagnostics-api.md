@@ -48,9 +48,9 @@
 | after | 预演完整假设层；解释为 null |
 | changes | 全部规范化拟议条目；解释为空 |
 
-每层包含 `subjectCondition=PASSED/BLOCKED`、固定六项 `spacePermissions`、固定五项 `documentPermissions`（无文档为 null）、`currentVersionAccess`、去重 `sources`。权限项含 permission、grantMatch（MATCHED／NOT_MATCHED／NOT_EVALUATED）、scopeCondition（PASSED／BLOCKED／NOT_EVALUATED）、reasonCodes、sourceKeys。
+每层包含 `subjectCondition=PASSED/BLOCKED`、固定六项 `spacePermissions`、固定五项 `documentPermissions`（无文档为 null）、`currentVersionAccess`、去重 `sources`。权限项含 permission、grantMatch（MATCHED／NOT_MATCHED／NOT_EVALUATED）、scopeCondition（PASSED／BLOCKED／NOT_EVALUATED）、reasonCodes、sourceKeys。sourceKeys 只引用本层当前有效的授权来源。
 
-来源含 key、sourceKind、principalType、principalId、label、permission、origin。SPACE／DOCUMENT 来源键为 `范围:类型数字:主体ID:权限位`，类型数字 1 用户、2 角色、3 部门；GLOBAL_MANAGEMENT 是固定键与类型，主体类型和 ID 为 null。origin 为 EXISTING 或 PROPOSED。新行不生成数据库 ACL id。sources 无重复，sourceKeys 无悬空引用；同一空间来源可被空间层和文档层复用。
+来源含 key、sourceKind、principalType、principalId、label、permission、origin、authorizationStatus、expiresAt、reviewDueAt、lastReviewedAt、reviewStatus。SPACE／DOCUMENT 来源键为 `范围:类型数字:主体ID:权限位`，类型数字 1 用户、2 角色、3 部门。管理角色的 `space:manage-all` 来源以 `sourceKind=ROLE` 表示并带具体 ROLE ID；不展开其他角色权限或成员。`authorizationStatus` 为 ACTIVE、EXPIRED 或 INACTIVE_FOR_TARGET（ACL 行有效，但目标用户用于该角色的绑定已过期）。`expiresAt` 为空表示永久授权；复核状态为 PENDING、UPCOMING_REVIEW、REVIEW_DUE、CONFIRMED 或 NOT_EVALUATED。origin 为 EXISTING 或 PROPOSED。拟议新行不生成数据库 ACL id，期限/复核日期尚未计算时返回 null。sources 无重复，sourceKeys 无悬空引用；同一空间来源可被空间层和文档层复用。
 
 当前版本状态优先级：未选文档 NOT_APPLICABLE；身份受阻 NOT_EVALUATED；身份有效而指针为空 NO_CURRENT_PUBLISHED_VERSION；其余 ASSESSED。已选文档 scope=CURRENT_PUBLISHED，否则 null。只有 ASSESSED 返回 view／download 的 ALLOWED 或 DENIED，其他状态均 null；另有 viewReasonCodes／downloadReasonCodes。不包含版本 ID、号、时间或原件地址。
 

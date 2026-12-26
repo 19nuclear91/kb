@@ -12,6 +12,15 @@ import com.zhishiku.kb.app.document.model.DocumentSecurityLevelState;
 import com.zhishiku.kb.app.embedding.model.EmbeddingProfileView;
 import com.zhishiku.kb.app.embedding.model.EmbeddingReceipt;
 import com.zhishiku.kb.app.embedding.model.EmbeddingViews;
+import com.zhishiku.kb.app.auth.model.RoleBindingDeadlineResult;
+import com.zhishiku.kb.app.auth.model.PermissionSummary;
+import com.zhishiku.kb.app.auth.model.RoleDetail;
+import com.zhishiku.kb.app.auth.model.AuthorizationReviewItem;
+import com.zhishiku.kb.app.auth.model.AuthorizationReviewCommandRequest;
+import com.zhishiku.kb.app.auth.model.AuthorizationReviewCommandResult;
+import com.zhishiku.kb.app.auth.model.UserRoleBindingSummary;
+import com.zhishiku.kb.app.auth.web.dto.RoleAssignmentRequest;
+import com.zhishiku.kb.app.auth.web.dto.RoleBindingDeadlineRequest;
 import com.zhishiku.kb.app.search.embedding.EmbeddingInstanceReadiness;
 import com.zhishiku.kb.app.space.model.DocumentAdminDeleteResult;
 import com.zhishiku.kb.app.space.model.SpaceAclBatchGrantResult;
@@ -79,7 +88,11 @@ class RecordOpenApiSchemaTest {
                 DocumentSecurityLevelState.class, EmbeddingReceipt.class, EmbeddingViews.Profile.class,
                 EmbeddingViews.Status.class, EmbeddingViews.Run.class, EmbeddingInstanceReadiness.Snapshot.class,
                 EmbeddingProfileView.class, DocumentAdminDeleteResult.class, SpaceAclPrincipal.class,
-                SpaceAclBatchGrantRequest.class, SpaceAclBatchGrantResult.class, SpaceAclBatchGrantResult.Item.class)) {
+                SpaceAclBatchGrantRequest.class, SpaceAclBatchGrantResult.class, SpaceAclBatchGrantResult.Item.class,
+                RoleBindingDeadlineResult.class, UserRoleBindingSummary.class, RoleAssignmentRequest.class,
+                RoleBindingDeadlineRequest.class, RoleDetail.class, PermissionSummary.class,
+                AuthorizationReviewItem.class, AuthorizationReviewCommandRequest.class,
+                AuthorizationReviewCommandResult.class)) {
             var resolved = ModelConverters.getInstance().resolveAsResolvedSchema(new AnnotatedType(type));
             assertThat(resolved.schema.getDescription()).as(type.getName()).isNotBlank();
             for (var component : type.getRecordComponents()) {

@@ -5,18 +5,23 @@
     <sql id="impactSpaceView">
         EXISTS (SELECT 1 FROM kb_space s WHERE s.id=c.space_id AND NOT s.archived)
         AND EXISTS (SELECT 1 FROM kb_space_acl ca WHERE ca.space_id=c.space_id AND ca.permission='view'
+            AND (ca.expires_at IS NULL OR ca.expires_at &gt; statement_timestamp())
             AND ca.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
     </sql>
     <sql id="impactWriter">
         EXISTS (SELECT 1 FROM sys_user_role ur JOIN sys_role_permission rp ON rp.role_id=ur.role_id
-            WHERE ur.user_id=u.id AND rp.permission='answer:card:write')
+            WHERE ur.user_id=u.id AND rp.permission='answer:card:write'
+              AND (ur.expires_at IS NULL OR ur.expires_at &gt; statement_timestamp()))
         AND EXISTS (SELECT 1 FROM kb_space_acl ca WHERE ca.space_id=c.space_id AND ca.permission='edit'
+            AND (ca.expires_at IS NULL OR ca.expires_at &gt; statement_timestamp())
             AND ca.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
     </sql>
     <sql id="impactReviewer">
         EXISTS (SELECT 1 FROM sys_user_role ur JOIN sys_role_permission rp ON rp.role_id=ur.role_id
-            WHERE ur.user_id=u.id AND rp.permission='answer:card:review')
+            WHERE ur.user_id=u.id AND rp.permission='answer:card:review'
+              AND (ur.expires_at IS NULL OR ur.expires_at &gt; statement_timestamp()))
         AND EXISTS (SELECT 1 FROM kb_space_acl ca WHERE ca.space_id=c.space_id AND ca.permission='review'
+            AND (ca.expires_at IS NULL OR ca.expires_at &gt; statement_timestamp())
             AND ca.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
     </sql>
     <sql id="impactRevisionReadable">

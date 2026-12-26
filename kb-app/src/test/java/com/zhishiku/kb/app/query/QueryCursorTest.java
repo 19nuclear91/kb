@@ -75,4 +75,22 @@ class QueryCursorTest {
         assertThatThrownBy(() -> QueryCursor.decode(QueryCursor.encode("answer-card-impact-changes", filters, 33),
                 "answer-card-impact-changes")).isInstanceOf(QueryException.class);
     }
+
+    @Test
+    void authorizationReviewCursorBindsCombinedGrantAndSourceRank() {
+        var filters = QueryParameters.filters("actorUserId", 7L, "type", "SPACE_ACL", "status", "REVIEW_DUE");
+        String token = QueryCursor.encode("authorization-review", filters, 41L, 3L);
+        var cursor = QueryCursor.decode(token, "authorization-review");
+
+        assertThat(cursor.id()).isEqualTo(41L);
+        assertThat(cursor.position()).isEqualTo(3L);
+        cursor.verify("authorization-review", filters);
+        assertThatThrownBy(() -> cursor.verify("authorization-review",
+                QueryParameters.filters("actorUserId", 8L, "type", "SPACE_ACL", "status", "REVIEW_DUE")))
+                .isInstanceOf(QueryException.class);
+        assertThatThrownBy(() -> QueryCursor.decode(QueryCursor.encode("authorization-review", filters, 41L),
+                "authorization-review")).isInstanceOf(QueryException.class);
+        String invalidRank = QueryCursor.encode("authorization-review", filters, 41L, 4L);
+        assertThat(QueryCursor.decode(invalidRank, "authorization-review").position()).isEqualTo(4L);
+    }
 }

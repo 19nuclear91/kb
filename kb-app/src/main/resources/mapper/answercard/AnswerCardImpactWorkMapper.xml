@@ -319,10 +319,13 @@
                         AND stewardship.responsible_user_id=job.recipient AND NOT space.archived
                         AND u.enabled AND dept.enabled AND NOT u.must_change_password
                         AND EXISTS (SELECT 1 FROM sys_user_role ur JOIN sys_role_permission rp ON rp.role_id=ur.role_id
-                            WHERE ur.user_id=u.id AND rp.permission='answer:card:write')
+                            WHERE ur.user_id=u.id AND rp.permission='answer:card:write'
+                              AND (ur.expires_at IS NULL OR ur.expires_at &gt; statement_timestamp()))
                         AND EXISTS (SELECT 1 FROM kb_space_acl acl WHERE acl.space_id=card.space_id AND acl.permission='view'
+                            AND (acl.expires_at IS NULL OR acl.expires_at &gt; statement_timestamp())
                             AND acl.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
                         AND EXISTS (SELECT 1 FROM kb_space_acl acl WHERE acl.space_id=card.space_id AND acl.permission='edit'
+                            AND (acl.expires_at IS NULL OR acl.expires_at &gt; statement_timestamp())
                             AND acl.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
                         AND NOT EXISTS (SELECT 1 FROM kb_answer_card_source source
                             JOIN kb_document d ON d.id=source.document_id
@@ -350,9 +353,12 @@
                         AND task.block_epoch=job.epoch AND NOT space.archived AND u.enabled AND dept.enabled
                         AND NOT u.must_change_password AND (EXISTS (SELECT 1 FROM sys_user_role ur
                             JOIN sys_role_permission rp ON rp.role_id=ur.role_id
-                            WHERE ur.user_id=u.id AND rp.permission='space:manage-all')
+                            WHERE ur.user_id=u.id AND rp.permission='space:manage-all'
+                              AND (ur.expires_at IS NULL OR ur.expires_at &gt; statement_timestamp()))
                             OR EXISTS (SELECT 1 FROM kb_space_acl acl WHERE acl.space_id=card.space_id
-                                AND acl.permission='manage' AND acl.principal_key IN (
+                                AND acl.permission='manage'
+                                AND (acl.expires_at IS NULL OR acl.expires_at &gt; statement_timestamp())
+                                AND acl.principal_key IN (
                                     <include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>)))
                 )
                 WHEN job.kind='SUMMARY' THEN EXISTS (
@@ -367,10 +373,13 @@
                         AND task.tenure=member.tenure AND stewardship.responsible_user_id=job.recipient
                         AND NOT space.archived AND u.enabled AND dept.enabled AND NOT u.must_change_password
                         AND EXISTS (SELECT 1 FROM sys_user_role ur JOIN sys_role_permission rp ON rp.role_id=ur.role_id
-                            WHERE ur.user_id=u.id AND rp.permission='answer:card:write')
+                            WHERE ur.user_id=u.id AND rp.permission='answer:card:write'
+                              AND (ur.expires_at IS NULL OR ur.expires_at &gt; statement_timestamp()))
                         AND EXISTS (SELECT 1 FROM kb_space_acl acl WHERE acl.space_id=card.space_id AND acl.permission='view'
+                            AND (acl.expires_at IS NULL OR acl.expires_at &gt; statement_timestamp())
                             AND acl.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
                         AND EXISTS (SELECT 1 FROM kb_space_acl acl WHERE acl.space_id=card.space_id AND acl.permission='edit'
+                            AND (acl.expires_at IS NULL OR acl.expires_at &gt; statement_timestamp())
                             AND acl.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
                         AND NOT EXISTS (SELECT 1 FROM kb_answer_card_source source
                             JOIN kb_document d ON d.id=source.document_id
@@ -524,8 +533,10 @@
             WHERE u.id&gt;CASE WHEN task.reassign_complete THEN 0 ELSE task.reassign_cursor END
                 AND u.enabled AND dept.enabled AND NOT u.must_change_password
                 AND (EXISTS (SELECT 1 FROM sys_user_role ur JOIN sys_role_permission rp ON rp.role_id=ur.role_id
-                        WHERE ur.user_id=u.id AND rp.permission='space:manage-all')
+                        WHERE ur.user_id=u.id AND rp.permission='space:manage-all'
+                          AND (ur.expires_at IS NULL OR ur.expires_at &gt; statement_timestamp()))
                     OR EXISTS (SELECT 1 FROM kb_space_acl acl WHERE acl.space_id=card.space_id AND acl.permission='manage'
+                        AND (acl.expires_at IS NULL OR acl.expires_at &gt; statement_timestamp())
                         AND acl.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>)))
             ORDER BY u.id LIMIT #{limit}
         ), deliveries AS (

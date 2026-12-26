@@ -46,13 +46,23 @@ public final class DiagnosticViews {
             String principalType,
             @Schema(description = "授权主体 ID 的精确十进制字符串；全局来源为 null", nullable = true)
             String principalId,
-            @Schema(description = "来源显示名；拟议新行可只显示主体 ID")
-            String label,
-            @Schema(description = "独立权限位：view、download、edit、review、comment、manage")
-            String permission,
-            @Schema(description = "EXISTING 当前已有来源，PROPOSED 本次拟议新增来源")
-            String origin
-    ) {
+             @Schema(description = "来源显示名；拟议新行可只显示主体 ID")
+             String label,
+             @Schema(description = "独立权限位：view、download、edit、review、comment、manage")
+             String permission,
+             @Schema(description = "EXISTING 当前已有来源，PROPOSED 本次拟议新增来源")
+             String origin,
+             @Schema(description = "来源状态：ACTIVE 当前生效、EXPIRED 来源已到期、INACTIVE_FOR_TARGET 目标用户的角色绑定已失效")
+             String authorizationStatus,
+             @Schema(description = "来源授权到期时刻；null 表示永久，ISO-8601 带偏移格式", nullable = true)
+             String expiresAt,
+             @Schema(description = "下次授权复核到期时刻，ISO-8601 带偏移格式；拟议行尚未计算时为 null", nullable = true)
+             String reviewDueAt,
+             @Schema(description = "最近一次复核确认时刻，ISO-8601 带偏移格式；从未确认时为 null", nullable = true)
+             String lastReviewedAt,
+             @Schema(description = "PENDING 未确认且未临近、UPCOMING_REVIEW 临近、REVIEW_DUE 已逾期、CONFIRMED 已确认、NOT_EVALUATED 未评估")
+             String reviewStatus
+     ) {
     }
 
     @Schema(description = "授权命中和通用门槛分层结果，不是业务动作成功承诺")

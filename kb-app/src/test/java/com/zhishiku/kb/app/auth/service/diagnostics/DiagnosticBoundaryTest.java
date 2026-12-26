@@ -27,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.time.OffsetDateTime;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -66,8 +67,10 @@ class DiagnosticBoundaryTest {
         var args = new HashMap<String, Object>();
         args.put("spaceId", 10L);
         args.put("documentId", 20L);
+        args.put("userId", 8L);
         args.put("principalKeys", Set.of("1:8"));
         args.put("fetch", 1001);
+        args.put("upcomingWindowDays", 30);
         args.put("rows", List.of());
         var row = new LinkedHashMap<String, Object>();
         row.put("source_kind", "SPACE");
@@ -77,8 +80,16 @@ class DiagnosticBoundaryTest {
         row.put("label", "显示名");
         row.put("permission", "view");
         row.put("proposed", false);
+        row.put("active", true);
+        row.put("target_binding_active", true);
+        row.put("expires_at", null);
+        row.put("review_due_at", OffsetDateTime.parse("2027-05-24T02:00:00Z"));
+        row.put("last_reviewed_at", null);
+        row.put("review_status", "PENDING");
         var source = MapperRowStub.readOne(configuration, DiagnosticMapper.class.getName() + ".sources", args, row, DiagnosticFacts.Acl.class);
         assertThat(source.principalId()).isEqualTo(Long.MAX_VALUE);
+        assertThat(source.active()).isTrue();
+        assertThat(source.reviewStatus()).isEqualTo("PENDING");
         var currentRow = new LinkedHashMap<String, Object>();
         currentRow.put("has_current", true);
         currentRow.put("valid_current", true);
@@ -121,16 +132,27 @@ class DiagnosticBoundaryTest {
         var args = new HashMap<String, Object>();
         args.put("spaceId", Long.MAX_VALUE);
         args.put("documentId", 20L);
+        args.put("userId", 8L);
         args.put("clearance", (short) 2);
         args.put("principalKeys", Set.of("1:8", "2:3", "3:5"));
-        args.put("rows", List.of(new DiagnosticFacts.Acl("SPACE", 1, 8, "1:8", "名字", "view", false)));
+        args.put("rows", List.of(new DiagnosticFacts.Acl("SPACE", 1, 8, "1:8", "名字", "view", false,
+                true, true, null, OffsetDateTime.parse("2027-05-24T02:00:00Z"), null, "PENDING")));
+        args.put("upcomingWindowDays", 30);
         args.put("globalManage", false);
         args.put("fetch", 1001);
-        for (String method : List.of("sources", "grants", "current")) {
+        for (String method : List.of("sources", "roleSources", "grants", "current")) {
             var statement = configuration.getMappedStatement(DiagnosticMapper.class.getName() + "." + method);
             var bound = statement.getBoundSql(args);
             assertThat(bound.getParameterMappings()).isNotEmpty();
             assertThat(bound.getParameterObject()).isSameAs(args);
+            if (method.equals("sources")) {
+                assertThat(bound.getSql())
+                        .contains("statement_timestamp()", "review_due_at", "last_reviewed_at",
+                                "target_binding_active", "expires_at");
+            }
+            if (method.equals("roleSources")) {
+                assertThat(bound.getSql()).contains("ur.expires_at", "ur.review_due_at", "space:manage-all");
+            }
         }
     }
 

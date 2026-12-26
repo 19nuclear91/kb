@@ -6,6 +6,8 @@ import com.zhishiku.kb.app.auth.mapper.IdentityQueryMapper;
 import com.zhishiku.kb.app.auth.mapper.diagnostics.DiagnosticMapper;
 import com.zhishiku.kb.app.auth.model.diagnostics.DiagnosticFacts;
 import com.zhishiku.kb.app.auth.model.diagnostics.DiagnosticViews;
+import com.zhishiku.kb.app.auth.model.Permission;
+import com.zhishiku.kb.app.config.AuthorizationReviewProperties;
 import com.zhishiku.kb.app.config.DiagnosticLimits;
 import com.zhishiku.kb.app.query.QueryCursor;
 import com.zhishiku.kb.app.query.QueryException;
@@ -15,6 +17,7 @@ import com.zhishiku.kb.common.api.R;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.ArrayList;
 import java.util.function.Supplier;
 
 @Service
@@ -26,12 +29,14 @@ public class DiagnosticService {
     private final DiagnosticEvaluator evaluator;
     private final DiagnosticOverlay overlay;
     private final DiagnosticLimits limits;
+    private final AuthorizationReviewProperties authorizationReview;
     private final IdentityQueryMapper users;
     private final IdentityDepartmentMapper identities;
 
     public DiagnosticService(DiagnosticAccess access, DiagnosticDatabase database, DiagnosticTargetLoader targets,
                              DiagnosticMapper mapper, DiagnosticEvaluator evaluator, DiagnosticOverlay overlay,
-                             DiagnosticLimits limits, IdentityQueryMapper users, IdentityDepartmentMapper identities) {
+                             DiagnosticLimits limits, AuthorizationReviewProperties authorizationReview,
+                             IdentityQueryMapper users, IdentityDepartmentMapper identities) {
         this.access = access;
         this.database = database;
         this.targets = targets;
@@ -39,6 +44,7 @@ public class DiagnosticService {
         this.evaluator = evaluator;
         this.overlay = overlay;
         this.limits = limits;
+        this.authorizationReview = authorizationReview;
         this.users = users;
         this.identities = identities;
     }
@@ -51,17 +57,24 @@ public class DiagnosticService {
             var resource = access.require(kind, id, request.documentId(), request.intent() != null && request.intent().changesManage());
             String evaluatedAt = mapper.evaluatedAt().toString();
             var target = targets.load(request.userId());
-            List<DiagnosticFacts.Acl> rows = target.passed()
-                    ? mapper.sources(resource.spaceId(), resource.documentId(), target.keys(), limits.sources() + 1) : List.of();
-            if (rows.size() + (target.globalManage() ? 1 : 0) > limits.sources()) {
+            List<DiagnosticFacts.Acl> rows = new ArrayList<>();
+            if (target.passed()) {
+                rows.addAll(mapper.sources(resource.spaceId(), resource.documentId(), target.userId(),
+                        target.historicalKeys(), limits.sources() + 1, authorizationReview.upcomingWindowDays()));
+                rows.addAll(mapper.roleSources(target.userId(), limits.sources() + 1,
+                        authorizationReview.upcomingWindowDays()));
+                boolean roleManageActive = rows.stream().anyMatch(row -> row.sourceKind().equals("ROLE") && row.effective());
+                if (roleManageActive != target.globalManage()) {
+                    throw new DiagnosticException(DiagnosticException.Reason.DIAGNOSTIC_UNAVAILABLE);
+                }
+            }
+            if (rows.size() > limits.sources()) {
                 throw new DiagnosticException(DiagnosticException.Reason.DIAGNOSTIC_LIMIT_EXCEEDED);
             }
             if (rows.stream().map(DiagnosticFacts.Acl::key).distinct().count() != rows.size()
-                    || rows.stream().anyMatch(row -> !target.keys().contains(row.principalKey())
+                    || rows.stream().anyMatch(row -> !target.historicalKeys().contains(row.principalKey())
                     || !row.principalKey().equals(row.principalType() + ":" + row.principalId())
-                    || row.proposed() || !DiagnosticEvaluator.SPACE_PERMISSIONS.contains(row.permission())
-                    || !(row.sourceKind().equals("SPACE") || row.sourceKind().equals("DOCUMENT") && resource.documentId() != null
-                    && List.of("view", "download", "edit", "comment").contains(row.permission())))) {
+                    || row.proposed() || !validSource(row, resource.documentId() != null))) {
                 throw new DiagnosticException(DiagnosticException.Reason.DIAGNOSTIC_UNAVAILABLE);
             }
             var before = evaluator.evaluate(resource, target, rows);
@@ -109,5 +122,17 @@ public class DiagnosticService {
     private static DiagnosticViews.Resource resource(DiagnosticAccess.Resource resource) {
         return new DiagnosticViews.Resource(resource.kind(), Long.toString(resource.spaceId()),
                 resource.documentId() == null ? null : Long.toString(resource.documentId()));
+    }
+
+    private static boolean validSource(DiagnosticFacts.Acl row, boolean hasDocument) {
+        if (row.sourceKind().equals("ROLE")) {
+            return row.principalType() == 2 && row.permission().equals(Permission.SPACE_MANAGE_ALL.code())
+                    && row.targetBindingActive();
+        }
+        if (!DiagnosticEvaluator.SPACE_PERMISSIONS.contains(row.permission())) {
+            return false;
+        }
+        return row.sourceKind().equals("SPACE") || row.sourceKind().equals("DOCUMENT") && hasDocument
+                && List.of("view", "download", "edit", "comment").contains(row.permission());
     }
 }

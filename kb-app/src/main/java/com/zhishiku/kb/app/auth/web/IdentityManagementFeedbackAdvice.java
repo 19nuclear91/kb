@@ -30,7 +30,8 @@ import java.util.Set;
  * 投影只输出固定分类与固定文案，不回显异常正文或请求值。
  */
 @Order(Ordered.HIGHEST_PRECEDENCE)
-@RestControllerAdvice(assignableTypes = {IdentityManagementController.class, RoleManagementController.class,
+@RestControllerAdvice(assignableTypes = {IdentityManagementController.class, RoleBindingDeadlineController.class,
+        RoleManagementController.class,
         SpaceController.class, DocumentAclController.class, DocumentAdminDeletionController.class,
         DocumentRelocationController.class, DocumentSecurityLevelController.class})
 public class IdentityManagementFeedbackAdvice {
@@ -44,6 +45,7 @@ public class IdentityManagementFeedbackAdvice {
             "PATCH " + PREFIX + "/users/{userId}/clearance",
             "POST " + PREFIX + "/users/{userId}/roles",
             "DELETE " + PREFIX + "/users/{userId}/roles/{roleId}",
+            "PUT " + PREFIX + "/users/{userId}/roles/{roleId}/deadline",
             "POST " + PREFIX + "/departments",
             "PATCH " + PREFIX + "/departments/{departmentId}/name",
             "PATCH " + PREFIX + "/departments/{departmentId}/parent",

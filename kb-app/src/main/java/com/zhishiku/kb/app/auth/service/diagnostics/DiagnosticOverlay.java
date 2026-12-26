@@ -46,14 +46,17 @@ public class DiagnosticOverlay {
         List<DiagnosticViews.Change> changes = new ArrayList<>();
         for (var entry : intent.entries()) {
             boolean present = existing.contains(entry.key());
+            boolean active = before.stream().filter(row -> row.key().equals(entry.key()))
+                    .anyMatch(DiagnosticFacts.Acl::active);
             boolean granting = intent.action().equals("GRANT");
-            String outcome = granting ? (present ? "UNCHANGED" : "ADDED") : (present ? "REMOVED" : "UNCHANGED");
+            String outcome = granting ? (active ? "UNCHANGED" : "ADDED") : (present ? "REMOVED" : "UNCHANGED");
             changes.add(new DiagnosticViews.Change(entry.sourceKind(), entry.principalType().name(),
                     Long.toString(entry.principalId()), entry.permission(), intent.action(), outcome));
-            if (target.passed() && target.keys().contains(entry.principalKey())) {
-                if (granting && !present) {
+            if (target.passed() && target.historicalKeys().contains(entry.principalKey())) {
+                if (granting && !active) {
                     rows.put(entry.key(), new DiagnosticFacts.Acl(entry.sourceKind(), entry.principalType().code(),
-                            entry.principalId(), entry.principalKey(), Long.toString(entry.principalId()), entry.permission(), true));
+                            entry.principalId(), entry.principalKey(), Long.toString(entry.principalId()), entry.permission(),
+                            true, true, target.keys().contains(entry.principalKey()), null, null, null, "NOT_EVALUATED"));
                     union.add(entry.key());
                 } else if (!granting) {
                     rows.remove(entry.key());

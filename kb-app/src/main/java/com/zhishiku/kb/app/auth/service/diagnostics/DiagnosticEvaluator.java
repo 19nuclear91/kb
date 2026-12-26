@@ -29,7 +29,12 @@ public class DiagnosticEvaluator {
                     unassessed(resource.documentId() == null ? "NOT_APPLICABLE" : "NOT_EVALUATED", resource.documentId() != null), List.of());
         }
         Map<String, DiagnosticFacts.Grant> grants = new HashMap<>();
-        for (var grant : mapper.grants(resource.spaceId(), resource.documentId(), target.keys(), rows, target.globalManage())) {
+        List<DiagnosticFacts.Acl> effectiveAclRows = rows.stream()
+                .filter(DiagnosticFacts.Acl::effective)
+                .filter(row -> row.sourceKind().equals("SPACE") || row.sourceKind().equals("DOCUMENT"))
+                .toList();
+        for (var grant : mapper.grants(resource.spaceId(), resource.documentId(), target.keys(), effectiveAclRows,
+                target.globalManage())) {
             if (!SPACE_PERMISSIONS.contains(grant.permission()) || grants.put(grant.permission(), grant) != null) {
                 throw unavailable();
             }
@@ -39,7 +44,8 @@ public class DiagnosticEvaluator {
         }
         DiagnosticFacts.Current current = null;
         if (resource.documentId() != null) {
-            current = mapper.current(resource.spaceId(), resource.documentId(), target.clearance(), target.keys(), rows);
+            current = mapper.current(resource.spaceId(), resource.documentId(), target.clearance(), target.keys(),
+                    effectiveAclRows);
             if (current == null || (current.hasCurrent() && !current.validCurrent())) {
                 throw unavailable();
             }
@@ -52,12 +58,13 @@ public class DiagnosticEvaluator {
                 case 3 -> "DEPT";
                 default -> throw unavailable();
             };
+            String authorizationStatus = !row.active() ? "EXPIRED"
+                    : row.targetBindingActive() ? "ACTIVE" : "INACTIVE_FOR_TARGET";
             sources.add(new DiagnosticViews.Source(row.key(), row.sourceKind(), type, Long.toString(row.principalId()),
-                    row.label(), row.permission(), row.proposed() ? "PROPOSED" : "EXISTING"));
-        }
-        if (target.globalManage()) {
-            sources.add(new DiagnosticViews.Source("GLOBAL_MANAGEMENT", "GLOBAL_MANAGEMENT", null, null,
-                    "全局空间管理资格", "manage", "EXISTING"));
+                    row.label(), row.permission(), row.proposed() ? "PROPOSED" : "EXISTING", authorizationStatus,
+                    row.expiresAt() == null ? null : row.expiresAt().toString(),
+                    row.reviewDueAt() == null ? null : row.reviewDueAt().toString(),
+                    row.lastReviewedAt() == null ? null : row.lastReviewedAt().toString(), row.reviewStatus()));
         }
         List<DiagnosticViews.Permission> space = new ArrayList<>();
         for (String permission : SPACE_PERMISSIONS) {
@@ -97,8 +104,12 @@ public class DiagnosticEvaluator {
 
     private static DiagnosticViews.Permission permission(String permission, boolean matched, List<String> conditions,
                                                           List<DiagnosticViews.Source> sources, boolean document) {
-        List<String> keys = sources.stream().filter(source -> source.permission().equals(permission)
-                && (document || !source.sourceKind().equals("DOCUMENT"))).map(DiagnosticViews.Source::key).toList();
+        List<String> keys = sources.stream().filter(source -> source.authorizationStatus().equals("ACTIVE"))
+                .filter(source -> source.permission().equals(permission)
+                        || !document && permission.equals("manage") && source.sourceKind().equals("ROLE")
+                        && source.permission().equals("space:manage-all"))
+                .filter(source -> document || !source.sourceKind().equals("DOCUMENT"))
+                .map(DiagnosticViews.Source::key).toList();
         if (matched != !keys.isEmpty()) {
             throw unavailable();
         }

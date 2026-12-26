@@ -33,6 +33,7 @@
             </choose>
             <if test="principalKeys != null and principalKeys.size() > 0">
                 OR EXISTS (SELECT 1 FROM kb_document_acl va WHERE va.doc_id = d.id AND va.permission = 'view'
+                    AND (va.expires_at IS NULL OR va.expires_at &gt; statement_timestamp())
                     AND va.principal_key IN <foreach collection="principalKeys" item="viewKey" open="(" separator="," close=")">#{viewKey}</foreach>)
             </if>) AS view_granted,
             (<choose>
@@ -43,6 +44,7 @@
             </choose>
             <if test="principalKeys != null and principalKeys.size() > 0">
                 OR EXISTS (SELECT 1 FROM kb_document_acl ca WHERE ca.doc_id = d.id AND ca.permission = 'comment'
+                    AND (ca.expires_at IS NULL OR ca.expires_at &gt; statement_timestamp())
                     AND ca.principal_key IN <foreach collection="principalKeys" item="commentKey" open="(" separator="," close=")">#{commentKey}</foreach>)
             </if>) AS comment_granted,
             v.publication_policy, v.publication_protocol, v.uploader_user_id, v.publication_evidence, v.published_at

@@ -63,6 +63,8 @@ public enum AuditScope {
      */
     USER_ROLE_ASSIGN("user"),
 
+    USER_ROLE_DEADLINE_CHANGE("user"),
+
     /**
      * 解除角色（任务 4.3）。未绑定返回 404，不写审计。
      */
@@ -98,11 +100,15 @@ public enum AuditScope {
 
     SPACE_ACL_GRANT("space-acl"),
     SPACE_ACL_BATCH_GRANT("space-acl"),
+    SPACE_ACL_DEADLINE_CHANGE("space-acl"),
     SPACE_ACL_REVOKE("space-acl"),
     SPACE_ACL_BATCH_REVOKE("space-acl"),
 
     DOC_ACL_GRANT("doc-acl"),
+    DOC_ACL_DEADLINE_CHANGE("doc-acl"),
     DOC_ACL_REVOKE("doc-acl"),
+
+    AUTHORIZATION_REVIEW_DECISION("authorization-review-grant"),
 
     DOCUMENT_RELOCATE("document"),
 

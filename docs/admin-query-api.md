@@ -17,6 +17,7 @@ bound 布尔值。非法枚举降级 `summaryAvailable=false`，不输出 subjec
 | `/api/admin/documents`                                   | 所属空间 manage 或 `space:manage-all`     | spaceId、documentId、spaceArchived、limit、cursor                                                                |
 | `/api/admin/identity/users/search`                       | `identity:user:read`                 | q、departmentId、enabled、limit、cursor                                                                          |
 | `/api/admin/identity/users/{userId}/roles`               | `identity:user:read`                 | limit、cursor                                                                                                 |
+| `/api/admin/authorization-reviews`                       | `authorization:review:read`；用户角色类别另需 `identity:role:read` | type、status、limit、cursor |
 | `/api/admin/identity/users/{userId}/external-identities` | `identity:external:read`             | provider、limit、cursor                                                                                        |
 | `/api/auth/permissions`                                  | 当前启用用户与有效主部门，已完成强制改密                 | 无                                                                                                            |
 | `/api/auth/security-levels`                              | 当前启用用户与有效主部门，已完成强制改密                 | 无                                                                                                            |
@@ -45,8 +46,7 @@ nextCursor；改变过滤条件需重新查询。文档搬迁或管理资格撤�
 point；百分号、下划线和反斜杠均按普通字符匹配。departmentId 仅匹配主部门，不展开子树；enabled 严格为 true/false。用户摘要包含
 userId、username、displayName、departmentId、clearanceLevel、enabled、version，不包含凭据或角色权限。按 userId 升序。
 
-用户角色页按 roleId 升序，每项仅 roleId/code/name；停用目标仍查询持久绑定，有资格时不存在目标返回 404，无绑定返回空页。user:
-read 不开放角色权限详情或任何角色写入。
+用户角色页按 roleId 升序，停用目标仍查询持久绑定；无绑定返回空页。每项包含 roleId/code/name 和服务端权限目录计算的 managementReviewScope。只有标记范围的角色返回 expiresAt、reviewDueAt、lastReviewedAt、revision、active、reviewStatus；普通角色这些期限复核字段为 null。已到期绑定仍可读取为管理历史，但不会继续贡献功能权限。不存在目标返回 404。`identity:user:read` 不开放角色权限详情或任何角色写入。
 
 外部绑定页按 identityId 升序，每项仅 identityId/userId/provider/enabled。provider 精确匹配，最多 128 个 Unicode code
 point。subject 原值、片段和摘要均不返回，也不接受 subject 搜索。写资格不隐含新读取资格。
@@ -96,9 +96,16 @@ changes 只可出现 spaceId（删除时所属空间）与 spaceArchived（该�
 
 空间批量授予使用操作域 code `SPACE_ACL_BATCH_GRANT`，targetType 为 `space-acl`，targetId 为目标空间 ID，
 operation 为 `batch-grant`。可按 operationScope、targetType+targetId、requestId 与时间窗口检索；一批只写一条成功事件，
-相同 `X-Request-Id` 重放不增加事件。详情仅投影 `spaceId`、`grantedCount`、`alreadyGrantedCount`、
-`clearanceBlockedPrincipalCount`，最后一项按至少新增一条授权的主体计数。逐条主体、权限位及 `alreadyGranted`
-只保存在审计 `after_state.items[]` 快照中，不在审计查询摘要展开。
+相同 `X-Request-Id` 重放不增加事件。详情投影 `spaceId`、`grantedCount`、`alreadyGrantedCount`、
+`clearanceBlockedPrincipalCount`、整批 `expiresAt` 与 `reviewCycleDays`；最后一项计数按至少新增一条授权的主体计算。
+逐条主体、权限位及 `alreadyGranted` 只保存在审计 `after_state.items[]` 快照中，不在审计查询摘要展开。
+
+空间单条授予使用 `SPACE_ACL_GRANT`，期限修改使用 `SPACE_ACL_DEADLINE_CHANGE`，均以 `space-acl` 和目标空间 ID 检索。
+摘要只显示稳定主体键、权限位、期限、复核日期、修订、直接授权有效状态和复核状态，不显示主体名称。每条实际新增、过期重授或期限修改还会在 `sys_authorization_review_event` 追加固定来源 ID/修订和前后期限事实；批量请求可为多条 ACL 各写一条事件，唯一绑定由操作域、请求标识与授权来源共同约束。
+
+文档例外期限修改使用 `DOC_ACL_DEADLINE_CHANGE`，targetType 为 `doc-acl`，targetId 为文档 ID。摘要只包含稳定主体键、权限位、期限、复核日期与修订；当前所属空间 ID用于服务端授权判断，不借审计摘要扩大资源详情披露。每条新建、过期重授或期限修改例外同样追加 `DOCUMENT_ACL` 来源的不可变事件。
+
+用户角色绑定的授予与期限修改使用 `USER_ROLE_ASSIGN` 和 `USER_ROLE_DEADLINE_CHANGE`；统一复核确认、复核周期变更及撤销使用 `AUTHORIZATION_REVIEW_DECISION`，targetType 为 `authorization-review-grant`、targetId 为稳定 grant ID。全局详情按授权类别、来源 ID、修订、固定动作、期限/复核日期和状态白名单投影，不输出角色名、姓名、资源标题、自由文本或扩展字段。全局读取仍只要求 `audit:read`，不检查目标资源当前是否存在或要求目标域管理资格；相同复核请求重放返回原回执且不再追加成功审计。
 
 空间批量撤销使用操作域 code `SPACE_ACL_BATCH_REVOKE`，targetType 为 `space-acl`，targetId 为目标空间 ID，
 operation 为 `batch-revoke`。一批只写一条成功事件，相同标识与内容重放不增加事件；沿用相同的检索条件。

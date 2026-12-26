@@ -1,5 +1,6 @@
 package com.zhishiku.kb.app.auth.service;
 
+import com.zhishiku.kb.common.review.ReviewCommandBinding;
 import com.zhishiku.kb.common.security.IdentityException;
 
 import java.util.Locale;
@@ -36,6 +37,16 @@ final class IdentityWriteSupport {
 
     static String requestId(String requestId) {
         return required(requestId, "requestId");
+    }
+
+    static String reviewRequestId(String requestId) {
+        String normalized = requestId(requestId);
+        try {
+            ReviewCommandBinding.requireRequestId(normalized);
+        } catch (IllegalArgumentException invalid) {
+            throw IdentityException.badRequest("requestId 无效");
+        }
+        return normalized;
     }
 
     static String provider(String provider) {

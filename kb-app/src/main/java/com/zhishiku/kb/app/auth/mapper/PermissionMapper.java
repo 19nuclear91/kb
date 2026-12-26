@@ -42,7 +42,8 @@ public interface PermissionMapper {
         return findDeptChainIdsBounded(userId, Integer.MAX_VALUE);
     }
 
-    @Select("SELECT role_id FROM sys_user_role WHERE user_id = #{userId} LIMIT #{fetch}")
+    @Select("SELECT role_id FROM sys_user_role WHERE user_id = #{userId} "
+            + "AND (expires_at IS NULL OR expires_at > statement_timestamp()) LIMIT #{fetch}")
     List<Long> findRoleIdsBounded(
             @Param("userId")
             long userId,
@@ -52,6 +53,14 @@ public interface PermissionMapper {
     default List<Long> findRoleIds(long userId) {
         return findRoleIdsBounded(userId, Integer.MAX_VALUE);
     }
+
+    /** 诊断历史专用：返回当前绑定行的角色 ID，包括已到期绑定，不作为授权主体范围。 */
+    @Select("SELECT role_id FROM sys_user_role WHERE user_id = #{userId} ORDER BY role_id LIMIT #{fetch}")
+    List<Long> findRoleIdsIncludingExpiredBounded(
+            @Param("userId")
+            long userId,
+            @Param("fetch")
+            int fetch);
 
     /**
      * 为 SaTokenRoleProvider 查询角色 code。ACL 主体仍使用 findRoleIds 的数字 ID；
@@ -65,6 +74,7 @@ public interface PermissionMapper {
               JOIN sys_role r ON r.id = ur.role_id
              WHERE u.id = #{userId}
                AND u.enabled = true
+               AND (ur.expires_at IS NULL OR ur.expires_at > statement_timestamp())
             """)
     List<String> findRoleCodes(@Param("userId") long userId);
 

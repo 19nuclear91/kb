@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhishiku.kb.app.auth.mapper.IdentityDepartmentMapper;
 import com.zhishiku.kb.app.auth.mapper.RolePermissionMapper;
 import com.zhishiku.kb.app.auth.model.IdentityAuditRecord;
+import com.zhishiku.kb.app.auth.model.Permission;
 import com.zhishiku.kb.app.auth.model.RoleRecord;
 import com.zhishiku.kb.app.auth.model.UserRolePermission;
 import com.zhishiku.kb.common.security.IdentityConflictReason;
@@ -135,6 +136,106 @@ class RoleManagementServiceTest {
         verify(mapper, never()).grantPermission(3L, "knowledge:gap:read");
         verify(mapper, never()).renameRole(anyLong(), anyString());
         verify(identities, never()).updateUserClearance(anyLong(), org.mockito.ArgumentMatchers.anyShort(), anyLong());
+    }
+
+    @Test
+    void firstManagementPermissionSetsBaselineForExistingBindingsAndReportsDirectoryClassification() {
+        var permissions = new AtomicReference<List<String>>(List.of());
+        when(mapper.lockRole(3L)).thenReturn(new RoleRecord(3L, "READER", "读取者"));
+        when(mapper.findRolePermissions(3L)).thenAnswer(call -> permissions.get());
+        when(mapper.grantPermission(3L, Permission.IDENTITY_USER_READ.code())).thenAnswer(call -> {
+            permissions.set(List.of(Permission.IDENTITY_USER_READ.code()));
+            return 1;
+        });
+        when(mapper.initializeManagementReviewBaseline(3L, 1L, AuditScope.ROLE_PERMISSION_GRANT.name(),
+                "scope-enter")).thenReturn(2);
+
+        var result = service.setPermission(3L, Permission.IDENTITY_USER_READ.code(), true, 1L, "scope-enter");
+
+        assertThat(result.managementReviewScope()).isTrue();
+        assertThat(result.managementReviewPermissions()).containsExactly(Permission.IDENTITY_USER_READ.code());
+        verify(mapper).initializeManagementReviewBaseline(3L, 1L, AuditScope.ROLE_PERMISSION_GRANT.name(),
+                "scope-enter");
+        verify(audit).success(eq(AuditScope.ROLE_PERMISSION_GRANT), eq("scope-enter"), eq(1L), eq(3L),
+                eq("grant_permission"), contains("permissions"), contains(Permission.IDENTITY_USER_READ.code()));
+    }
+
+    @Test
+    void removingOneManagementPermissionKeepsScopeWhenAnotherMarkedPermissionRemains() {
+        var permissions = new AtomicReference<List<String>>(List.of(
+                Permission.IDENTITY_USER_READ.code(), Permission.AUDIT_READ.code()));
+        when(mapper.lockRole(3L)).thenReturn(new RoleRecord(3L, "READER", "读取者"));
+        when(mapper.findRolePermissions(3L)).thenAnswer(call -> permissions.get());
+        when(mapper.revokePermission(3L, Permission.IDENTITY_USER_READ.code())).thenAnswer(call -> {
+            permissions.set(List.of(Permission.AUDIT_READ.code()));
+            return 1;
+        });
+        when(identities.findEnabledManagementPermissions()).thenReturn(globalManagerFacts());
+
+        var result = service.setPermission(3L, Permission.IDENTITY_USER_READ.code(), false, 1L, "scope-remains");
+
+        assertThat(result.managementReviewScope()).isTrue();
+        assertThat(result.managementReviewPermissions()).containsExactly(Permission.AUDIT_READ.code());
+        verify(mapper, never()).initializeManagementReviewBaseline(anyLong(), anyLong(), anyString(), anyString());
+    }
+
+    @Test
+    void removingLastManagementPermissionLeavesBindingReviewFactsUntouched() {
+        var permissions = new AtomicReference<List<String>>(List.of(Permission.IDENTITY_USER_READ.code()));
+        when(mapper.lockRole(3L)).thenReturn(new RoleRecord(3L, "READER", "读取者"));
+        when(mapper.findRolePermissions(3L)).thenAnswer(call -> permissions.get());
+        when(mapper.revokePermission(3L, Permission.IDENTITY_USER_READ.code())).thenAnswer(call -> {
+            permissions.set(List.of());
+            return 1;
+        });
+        when(identities.findEnabledManagementPermissions()).thenReturn(globalManagerFacts());
+
+        var result = service.setPermission(3L, Permission.IDENTITY_USER_READ.code(), false, 1L, "scope-exit");
+
+        assertThat(result.managementReviewScope()).isFalse();
+        assertThat(result.managementReviewPermissions()).isEmpty();
+        verify(mapper, never()).initializeManagementReviewBaseline(anyLong(), anyLong(), anyString(), anyString());
+        verify(mapper).revokePermission(3L, Permission.IDENTITY_USER_READ.code());
+    }
+
+    @Test
+    void duplicatePermissionGrantDoesNotResetExistingReviewBaseline() {
+        var permissions = List.of(Permission.IDENTITY_USER_READ.code());
+        when(mapper.lockRole(3L)).thenReturn(new RoleRecord(3L, "READER", "读取者"));
+        when(mapper.findRolePermissions(3L)).thenReturn(permissions);
+        when(mapper.grantPermission(3L, Permission.IDENTITY_USER_READ.code())).thenReturn(0);
+
+        var result = service.setPermission(3L, Permission.IDENTITY_USER_READ.code(), true, 1L, "scope-repeat");
+
+        assertThat(result.managementReviewScope()).isTrue();
+        verify(mapper, never()).initializeManagementReviewBaseline(anyLong(), anyLong(), anyString(), anyString());
+    }
+
+    @Test
+    void reviewBaselineFailurePropagatesBeforeAuditAndPermissionWriteIsTransactional() throws Exception {
+        var permissions = new AtomicReference<List<String>>(List.of());
+        when(mapper.lockRole(3L)).thenReturn(new RoleRecord(3L, "READER", "读取者"));
+        when(mapper.findRolePermissions(3L)).thenAnswer(call -> permissions.get());
+        when(mapper.grantPermission(3L, Permission.IDENTITY_USER_READ.code())).thenAnswer(call -> {
+            permissions.set(List.of(Permission.IDENTITY_USER_READ.code()));
+            return 1;
+        });
+        when(mapper.initializeManagementReviewBaseline(3L, 1L, AuditScope.ROLE_PERMISSION_GRANT.name(),
+                "scope-failure")).thenThrow(new IllegalStateException("基线写入失败"));
+
+        assertThatThrownBy(() -> service.setPermission(3L, Permission.IDENTITY_USER_READ.code(), true,
+                1L, "scope-failure"))
+                .isInstanceOf(IllegalStateException.class).hasMessage("基线写入失败");
+
+        assertThat(RoleManagementService.class.getMethod("setPermission", long.class, String.class,
+                boolean.class, long.class, String.class).isAnnotationPresent(
+                org.springframework.transaction.annotation.Transactional.class)).isTrue();
+        verify(audit, never()).success(any(), anyString(), anyLong(), anyLong(), anyString(), anyString(), anyString());
+    }
+
+    private static List<UserRolePermission> globalManagerFacts() {
+        return List.of(new UserRolePermission(99L, 88L, Permission.IDENTITY_ROLE_ASSIGN.code()),
+                new UserRolePermission(99L, 88L, Permission.IDENTITY_ROLE_WRITE.code()));
     }
 
     @ParameterizedTest

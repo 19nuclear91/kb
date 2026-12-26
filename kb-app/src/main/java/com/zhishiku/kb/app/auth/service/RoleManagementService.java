@@ -46,7 +46,10 @@ public class RoleManagementService {
     }
 
     public List<PermissionSummary> catalog() {
-        return Arrays.stream(Permission.values()).map(p -> new PermissionSummary(p.code(), p.description())).toList();
+        return Arrays.stream(Permission.values())
+                .map(permission -> new PermissionSummary(permission.code(), permission.description(),
+                        permission.managementReviewScope()))
+                .toList();
     }
 
     @Transactional
@@ -66,7 +69,7 @@ public class RoleManagementService {
         } catch (DataIntegrityViolationException duplicate) {
             throw conflict("角色 code 已存在");
         }
-        RoleDetail created = new RoleDetail(id, normalizedCode, normalizedName, List.of());
+        RoleDetail created = new RoleDetail(id, normalizedCode, normalizedName, List.of(), false, List.of());
         audit.success(AuditScope.ROLE_CREATE, request, actor, id, "create_role", "{}", state(created));
         return created;
     }
@@ -108,7 +111,7 @@ public class RoleManagementService {
 
     @Transactional
     public RoleDetail setPermission(long roleId, String permission, boolean granted, long actor, String requestId) {
-        String request = IdentityWriteSupport.requestId(requestId);
+        String request = IdentityWriteSupport.reviewRequestId(requestId);
         var management = new ManagementInvariant(identities);
         management.lock();
         AuditScope scope = granted ? AuditScope.ROLE_PERMISSION_GRANT : AuditScope.ROLE_PERMISSION_REVOKE;
@@ -117,15 +120,19 @@ public class RoleManagementService {
         if (!Permission.contains(permission)) throw IdentityException.badRequest("未知功能权限：" + permission);
         RoleRecord role = requireLockedRole(roleId);
         RoleDetail before = detail(role);
+        int changed;
         if (granted) {
-            mapper.grantPermission(roleId, permission);
+            changed = mapper.grantPermission(roleId, permission);
         } else {
             if (before.permissions().contains(permission)) {
                 management.requireAfter(ManagementChange.revokePermission(roleId, permission));
             }
-            mapper.revokePermission(roleId, permission);
+            changed = mapper.revokePermission(roleId, permission);
         }
         RoleDetail after = detail(role);
+        if (changed == 1 && !before.managementReviewScope() && after.managementReviewScope()) {
+            mapper.initializeManagementReviewBaseline(roleId, actor, scope.name(), request);
+        }
         audit.success(scope, request, actor, roleId, granted ? "grant_permission" : "revoke_permission",
                 state(Map.of("permission", permission, "permissions", before.permissions())),
                 state(Map.of("permission", permission, "permissions", after.permissions())));
@@ -140,7 +147,12 @@ public class RoleManagementService {
     }
 
     private RoleDetail detail(RoleRecord role) {
-        return new RoleDetail(role.getId(), role.getCode(), role.getName(), mapper.findRolePermissions(role.getId()));
+        List<String> permissions = mapper.findRolePermissions(role.getId());
+        List<String> managementPermissions = Permission.managementReviewCodes().stream()
+                .filter(permissions::contains)
+                .toList();
+        return new RoleDetail(role.getId(), role.getCode(), role.getName(), permissions,
+                !managementPermissions.isEmpty(), managementPermissions);
     }
 
     private String state(Object value) {

@@ -11,6 +11,7 @@ import com.zhishiku.kb.app.audit.service.AuditQueryService;
 import com.zhishiku.kb.app.audit.web.AuditQueryController;
 import com.zhishiku.kb.app.auth.model.IdentityQueryViews.ExternalBinding;
 import com.zhishiku.kb.app.auth.model.IdentityQueryViews.PrincipalOption;
+import com.zhishiku.kb.app.auth.model.UserRoleBindingSummary;
 import com.zhishiku.kb.app.auth.model.SessionIdentity;
 import com.zhishiku.kb.app.auth.service.AuthQueryService;
 import com.zhishiku.kb.app.auth.service.DepartmentService;
@@ -33,7 +34,6 @@ import com.zhishiku.kb.common.api.R;
 import com.zhishiku.kb.common.security.IdentityException;
 import com.zhishiku.kb.common.security.IdentitySummary;
 import com.zhishiku.kb.common.security.PrincipalType;
-import com.zhishiku.kb.common.security.RoleSummary;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.Test;
@@ -94,7 +94,8 @@ class AdminQueryControllerTest {
         var local = mock(LocalAuthService.class);
         var user = new IdentitySummary(7, "u", "用户", 3L, (short) 0, true, 1);
         when(queries.users(any())).thenReturn(new QueryPage<>(List.of(user), false, null));
-        when(queries.roles(eq("7"), any())).thenReturn(new QueryPage<>(List.of(new RoleSummary(2, "R", "角色")), false,
+        when(queries.roles(eq("7"), any())).thenReturn(new QueryPage<>(List.of(new UserRoleBindingSummary(2, "R",
+                "角色", false, 20L, null, null, null, 1L, null, null)), false,
                 null));
         when(queries.external(eq("7"), any())).thenReturn(new QueryPage<>(List.of(new ExternalBinding(9, 7, "oidc",
                 true)), false, null));

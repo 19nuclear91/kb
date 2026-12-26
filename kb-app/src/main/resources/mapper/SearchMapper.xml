@@ -38,6 +38,7 @@
             FROM kb_document_acl a
             WHERE a.doc_id = c.doc_id
             AND a.permission = 'view'
+            AND (a.expires_at IS NULL OR a.expires_at &gt; statement_timestamp())
             AND a.principal_key IN
             <foreach item="k" collection="principalKeys" open="(" separator="," close=")">#{k}</foreach>
             )

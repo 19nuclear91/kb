@@ -53,6 +53,7 @@
                 AND ('1:' || participant.submitted_by) IN
                 <foreach collection="principalKeys" item="k" open="(" separator="," close=")">#{k}</foreach>)
             OR EXISTS (SELECT 1 FROM kb_space_acl reviewer WHERE reviewer.space_id = d.space_id AND reviewer.permission = 'review'
+                AND (reviewer.expires_at IS NULL OR reviewer.expires_at &gt; statement_timestamp())
                 AND reviewer.principal_key IN
                 <foreach collection="principalKeys" item="k" open="(" separator="," close=")">#{k}</foreach>)
         </if>)

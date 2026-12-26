@@ -37,7 +37,9 @@
             </choose>
             <if test="principalKeys != null and principalKeys.size() > 0">
                 OR EXISTS (SELECT 1 FROM kb_document_acl a WHERE a.doc_id = d.id AND a.permission = #{permission}
-                    AND #{permission} IN ('view', 'download', 'edit') AND a.principal_key IN
+                    AND #{permission} IN ('view', 'download', 'edit')
+                    AND (a.expires_at IS NULL OR a.expires_at &gt; statement_timestamp())
+                    AND a.principal_key IN
                     <foreach collection="principalKeys" item="k" open="(" separator="," close=")">#{k}</foreach>)
             </if>))
     </select>

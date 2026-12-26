@@ -3,15 +3,16 @@ package com.zhishiku.kb.app.auth.mapper;
 import com.zhishiku.kb.app.auth.model.IdentityQueryViews.ExternalBinding;
 import com.zhishiku.kb.app.auth.model.IdentityQueryViews.PrincipalOption;
 import com.zhishiku.kb.app.auth.model.IdentityQueryViews.UserLabel;
+import com.zhishiku.kb.app.auth.model.UserRoleBindingSummary;
 import com.zhishiku.kb.common.security.IdentitySummary;
 import com.zhishiku.kb.common.security.PrincipalType;
-import com.zhishiku.kb.common.security.RoleSummary;
 import org.apache.ibatis.annotations.Arg;
 import org.apache.ibatis.annotations.ConstructorArgs;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
+import java.time.OffsetDateTime;
 import java.util.List;
 
 /**
@@ -46,15 +47,89 @@ public interface IdentityQueryMapper {
 
     @Select("""
             <script>
-            SELECT r.id AS role_id, r.code, r.name FROM sys_user_role ur JOIN sys_role r ON r.id = ur.role_id
+            SELECT r.id AS role_id, r.code, r.name,
+                   EXISTS (
+                       SELECT 1 FROM sys_role_permission rp
+                        WHERE rp.role_id = ur.role_id
+                          AND rp.permission IN
+                          <foreach collection="managementPermissionCodes" item="permission" open="(" separator="," close=")">
+                              #{permission}
+                          </foreach>
+                   ) AS management_review_scope,
+                   ur.grant_id,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM sys_role_permission rp
+                        WHERE rp.role_id = ur.role_id
+                          AND rp.permission IN
+                          <foreach collection="managementPermissionCodes" item="permission" open="(" separator="," close=")">
+                              #{permission}
+                          </foreach>
+                   ) THEN ur.expires_at END AS expires_at,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM sys_role_permission rp
+                        WHERE rp.role_id = ur.role_id
+                          AND rp.permission IN
+                          <foreach collection="managementPermissionCodes" item="permission" open="(" separator="," close=")">
+                              #{permission}
+                          </foreach>
+                   ) THEN ur.review_due_at END AS review_due_at,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM sys_role_permission rp
+                        WHERE rp.role_id = ur.role_id
+                          AND rp.permission IN
+                          <foreach collection="managementPermissionCodes" item="permission" open="(" separator="," close=")">
+                              #{permission}
+                          </foreach>
+                   ) THEN ur.last_reviewed_at END AS last_reviewed_at,
+                   ur.revision,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM sys_role_permission rp
+                        WHERE rp.role_id = ur.role_id
+                          AND rp.permission IN
+                          <foreach collection="managementPermissionCodes" item="permission" open="(" separator="," close=")">
+                              #{permission}
+                          </foreach>
+                   ) THEN (ur.expires_at IS NULL OR ur.expires_at &gt; statement_timestamp()) END AS active,
+                   CASE WHEN NOT EXISTS (
+                       SELECT 1 FROM sys_role_permission rp
+                        WHERE rp.role_id = ur.role_id
+                          AND rp.permission IN
+                          <foreach collection="managementPermissionCodes" item="permission" open="(" separator="," close=")">
+                              #{permission}
+                          </foreach>
+                   ) THEN NULL
+                     WHEN ur.expires_at IS NOT NULL AND ur.expires_at &lt;= statement_timestamp() THEN 'EXPIRED'
+                     WHEN ur.review_due_at &lt;= statement_timestamp() THEN 'REVIEW_DUE'
+                     WHEN ur.review_due_at &lt;= statement_timestamp() + (#{upcomingWindowDays} * INTERVAL '1 day')
+                       OR (ur.expires_at IS NOT NULL AND ur.expires_at &lt;= statement_timestamp()
+                           + (#{upcomingWindowDays} * INTERVAL '1 day')) THEN 'UPCOMING_REVIEW'
+                     WHEN ur.last_reviewed_at IS NOT NULL THEN 'CONFIRMED'
+                     ELSE 'PENDING'
+                   END AS review_status
+              FROM sys_user_role ur JOIN sys_role r ON r.id = ur.role_id
              WHERE ur.user_id = #{userId}
                <if test="afterId != null">AND r.id &gt; #{afterId}</if>
-             ORDER BY r.id ASC LIMIT #{fetch}
+              ORDER BY r.id ASC LIMIT #{fetch}
             </script>
             """)
-    @ConstructorArgs({@Arg(column = "role_id", javaType = long.class), @Arg(column = "code", javaType = String.class),
-            @Arg(column = "name", javaType = String.class)})
-    List<RoleSummary> roles(@Param("userId") long userId, @Param("afterId") Long afterId, @Param("fetch") int fetch);
+    @ConstructorArgs({
+            @Arg(column = "role_id", javaType = long.class),
+            @Arg(column = "code", javaType = String.class),
+            @Arg(column = "name", javaType = String.class),
+            @Arg(column = "management_review_scope", javaType = boolean.class),
+            @Arg(column = "grant_id", javaType = long.class),
+            @Arg(column = "expires_at", javaType = OffsetDateTime.class),
+            @Arg(column = "review_due_at", javaType = OffsetDateTime.class),
+            @Arg(column = "last_reviewed_at", javaType = OffsetDateTime.class),
+            @Arg(column = "revision", javaType = long.class),
+            @Arg(column = "active", javaType = Boolean.class),
+            @Arg(column = "review_status", javaType = String.class)
+    })
+    List<UserRoleBindingSummary> roles(@Param("userId") long userId,
+                                       @Param("afterId") Long afterId,
+                                       @Param("fetch") int fetch,
+                                       @Param("managementPermissionCodes") List<String> managementPermissionCodes,
+                                       @Param("upcomingWindowDays") int upcomingWindowDays);
 
     @Select("""
             <script>

@@ -54,12 +54,13 @@ class ArchivedDocumentAccessTest {
                 sql.execute("CREATE TABLE kb_space(id BIGINT, archived BOOLEAN)");
                 sql.execute("CREATE TABLE kb_document(id BIGINT, space_id BIGINT)");
                 sql.execute("CREATE TABLE kb_doc_chunk(doc_id BIGINT, space_id BIGINT)");
-                sql.execute("CREATE TABLE kb_document_acl(doc_id BIGINT, principal_key VARCHAR, permission VARCHAR)");
+                sql.execute("CREATE TABLE kb_document_acl(doc_id BIGINT, principal_key VARCHAR, permission VARCHAR, expires_at TIMESTAMP WITH TIME ZONE)");
                 sql.execute("INSERT INTO kb_space VALUES(1, FALSE)");
                 sql.execute("INSERT INTO kb_document VALUES(10, 1)");
                 sql.execute("INSERT INTO kb_doc_chunk VALUES(10, 1)");
                 for (String permission : List.of("view", "download", "edit"))
-                    sql.execute("INSERT INTO kb_document_acl VALUES(10, '1:7', '" + permission + "')");
+                    sql.execute("INSERT INTO kb_document_acl(doc_id, principal_key, permission, expires_at) VALUES(10, '1:7', '"
+                            + permission + "', NULL)");
                 for (String permission : List.of("view", "download", "edit")) {
                     for (var spaces : List.of(List.<Long>of(), List.of(1L))) {
                         var args = Map.<String, Object>of("spaceIds", spaces,
@@ -77,6 +78,17 @@ class ArchivedDocumentAccessTest {
                 }
                 assertThat(query(connection, config, "document",
                         Map.of("spaceIds", List.of(), "principalKeys", List.of(), "aclPermission", "view"))).isEmpty();
+                sql.execute("UPDATE kb_document_acl SET expires_at = CURRENT_TIMESTAMP - INTERVAL '1' SECOND WHERE permission = 'view'");
+                assertThat(query(connection, config, "document",
+                        Map.of("spaceIds", List.of(), "principalKeys", List.of("1:7"), "aclPermission", "view"))).isEmpty();
+                assertThat(query(connection, config, "search",
+                        Map.of("spaceIds", List.of(), "principalKeys", List.of("1:7")))).isEmpty();
+                assertThat(query(connection, config, "document",
+                        Map.of("spaceIds", List.of(1L), "principalKeys", List.of("1:7"), "aclPermission", "view")))
+                        .containsExactly(10L);
+                assertThat(query(connection, config, "search",
+                        Map.of("spaceIds", List.of(1L), "principalKeys", List.of("1:7"))))
+                        .containsExactly(10L);
             }
         }
     }
@@ -85,7 +97,9 @@ class ArchivedDocumentAccessTest {
             throws Exception {
         var statement = config.getMappedStatement("access." + name);
         var bound = statement.getBoundSql(args);
-        try (var prepared = connection.prepareStatement(bound.getSql())) {
+        // H2 没有 PostgreSQL 的 statement_timestamp()；测试适配为 H2 当前语句时间。
+        String sql = bound.getSql().replace("statement_timestamp()", "CURRENT_TIMESTAMP");
+        try (var prepared = connection.prepareStatement(sql)) {
             new DefaultParameterHandler(statement, args, bound).setParameters(prepared);
             var result = new ArrayList<Long>();
             try (var rows = prepared.executeQuery()) {

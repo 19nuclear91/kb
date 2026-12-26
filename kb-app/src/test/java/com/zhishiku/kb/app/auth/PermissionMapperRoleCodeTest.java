@@ -49,7 +49,7 @@ class PermissionMapperRoleCodeTest {
 
         assertThat(sql)
                 .as("停用过滤必须在角色来源处，requireManager() 不校验 enabled")
-                .contains("u.enabled = true");
+                .contains("u.enabled = true", "ur.expires_at IS NULL OR ur.expires_at > statement_timestamp()");
     }
 
     @Test
@@ -58,5 +58,8 @@ class PermissionMapperRoleCodeTest {
         assertThat(PermissionMapper.class.getMethod("findRoleIds", long.class))
                 .as("ROLE:<id> 主体键已写进 kb_space_acl 数据形状，不可移除")
                 .isNotNull();
+        String sql = String.join(" ", PermissionMapper.class
+                .getMethod("findRoleIdsBounded", long.class, int.class).getAnnotation(Select.class).value());
+        assertThat(sql).contains("expires_at IS NULL OR expires_at > statement_timestamp()");
     }
 }

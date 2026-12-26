@@ -148,6 +148,19 @@
         a.principal_id,
         a.permission,
         a.principal_key,
+        a.expires_at,
+        a.review_due_at,
+        a.last_reviewed_at,
+        a.revision,
+        (a.expires_at IS NULL OR a.expires_at > statement_timestamp()) AS active,
+        CASE
+            WHEN a.review_due_at &lt;= statement_timestamp() THEN 'REVIEW_DUE'
+            WHEN a.review_due_at &lt;= statement_timestamp() + (#{upcomingWindowDays} * INTERVAL '1 day')
+              OR (a.expires_at IS NOT NULL AND a.expires_at &lt;= statement_timestamp() + (#{upcomingWindowDays} * INTERVAL '1 day'))
+                THEN 'UPCOMING_REVIEW'
+            WHEN a.last_reviewed_at IS NOT NULL THEN 'CONFIRMED'
+            ELSE 'PENDING'
+        END AS review_status,
         CASE a.principal_type
         WHEN 1 THEN (SELECT u.display_name FROM sys_user u WHERE u.id = a.principal_id)
         WHEN 2 THEN (SELECT r.name FROM sys_role r WHERE r.id = a.principal_id)
@@ -172,13 +185,15 @@
         SELECT 1
         FROM kb_space_acl a
         WHERE a.space_id = #{spaceId}
+        AND (a.expires_at IS NULL OR a.expires_at &gt; statement_timestamp())
         AND a.principal_key IN
         <foreach item="k" collection="principalKeys" open="(" separator="," close=")">#{k}</foreach>
         AND (
         (a.principal_type = 1 AND a.principal_id = u.id)
         OR (a.principal_type = 2 AND EXISTS (
         SELECT 1 FROM sys_user_role ur
-        WHERE ur.user_id = u.id AND ur.role_id = a.principal_id))
+        WHERE ur.user_id = u.id AND ur.role_id = a.principal_id
+          AND (ur.expires_at IS NULL OR ur.expires_at &gt; statement_timestamp())))
         OR (a.principal_type = 3 AND d.path LIKE '%/' || a.principal_id || '/%')
         )
         )
@@ -193,6 +208,7 @@
                 SELECT u.id FROM sys_user u
                 JOIN sys_user_role ur ON ur.user_id = u.id
                 WHERE ur.role_id = #{principalId} AND u.enabled = true
+                  AND (ur.expires_at IS NULL OR ur.expires_at &gt; statement_timestamp())
             </when>
             <otherwise>
                 SELECT u.id FROM sys_user u

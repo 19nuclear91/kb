@@ -11,6 +11,8 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.util.List;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 
 /**
  * 空间生命周期持久化。读取方法都接收已解析的权限范围，不自行拼权限条件。
@@ -143,6 +145,32 @@ public interface SpaceMapper {
      * 授予 ACL。幂等靠唯一键 (space_id, principal_type, principal_id, permission)。
      */
     @Insert("""
+            INSERT INTO kb_space_acl (space_id, principal_type, principal_id, permission,
+                expires_at, review_due_at, revision)
+             SELECT #{spaceId}, #{principalType}, #{principalId}, #{permission},
+                #{expiresAt,jdbcType=TIMESTAMP_WITH_TIMEZONE},
+                LEAST(statement_timestamp() + (#{reviewCycleDays} * INTERVAL '1 day'),
+                    COALESCE(#{expiresAt,jdbcType=TIMESTAMP_WITH_TIMEZONE}, 'infinity'::timestamptz)), 1
+              WHERE #{expiresAt,jdbcType=TIMESTAMP_WITH_TIMEZONE} IS NULL
+                 OR #{expiresAt,jdbcType=TIMESTAMP_WITH_TIMEZONE} > statement_timestamp()
+             ON CONFLICT (space_id, principal_type, principal_id, permission) DO UPDATE
+                SET expires_at = EXCLUDED.expires_at,
+                    review_due_at = EXCLUDED.review_due_at,
+                    last_reviewed_at = NULL,
+                    revision = kb_space_acl.revision + 1
+             WHERE kb_space_acl.expires_at IS NOT NULL
+               AND kb_space_acl.expires_at <= statement_timestamp()
+               AND (EXCLUDED.expires_at IS NULL OR EXCLUDED.expires_at > statement_timestamp())
+            """)
+    int grantAclVersioned(@Param("spaceId") long spaceId,
+                          @Param("principalType") short principalType,
+                          @Param("principalId") long principalId,
+                          @Param("permission") String permission,
+                          @Param("expiresAt") OffsetDateTime expiresAt,
+                          @Param("reviewCycleDays") int reviewCycleDays);
+
+    /** 新空间建成时授予空间所有者永久管理权，复核日期由 V52 数据库默认值生成。 */
+    @Insert("""
             INSERT INTO kb_space_acl (space_id, principal_type, principal_id, permission)
             VALUES (#{spaceId}, #{principalType}, #{principalId}, #{permission})
             ON CONFLICT (space_id, principal_type, principal_id, permission) DO NOTHING
@@ -151,6 +179,112 @@ public interface SpaceMapper {
                  @Param("principalType") short principalType,
                  @Param("principalId") long principalId,
                  @Param("permission") String permission);
+
+    @Select("SELECT statement_timestamp()")
+    Instant databaseTime();
+
+    @Select("""
+            SELECT a.id, a.space_id, a.principal_type, a.principal_id, a.permission, a.principal_key,
+                   CASE a.principal_type
+                     WHEN 1 THEN (SELECT u.display_name FROM sys_user u WHERE u.id = a.principal_id)
+                     WHEN 2 THEN (SELECT r.name FROM sys_role r WHERE r.id = a.principal_id)
+                     WHEN 3 THEN (SELECT d.name FROM sys_dept d WHERE d.id = a.principal_id)
+                   END AS principal_name,
+                   a.expires_at, a.review_due_at, a.last_reviewed_at, a.revision,
+                   (a.expires_at IS NULL OR a.expires_at > statement_timestamp()) AS active,
+                   CASE
+                     WHEN a.review_due_at <= statement_timestamp() THEN 'REVIEW_DUE'
+                     WHEN a.review_due_at <= statement_timestamp() + (#{upcomingWindowDays} * INTERVAL '1 day')
+                       OR (a.expires_at IS NOT NULL AND a.expires_at <= statement_timestamp() + (#{upcomingWindowDays} * INTERVAL '1 day'))
+                         THEN 'UPCOMING_REVIEW'
+                     WHEN a.last_reviewed_at IS NOT NULL THEN 'CONFIRMED'
+                     ELSE 'PENDING'
+                   END AS review_status
+              FROM kb_space_acl a
+             WHERE a.space_id = #{spaceId} AND a.principal_type = #{principalType}
+               AND a.principal_id = #{principalId} AND a.permission = #{permission}
+            """)
+    SpaceAclRecord findAcl(@Param("spaceId") long spaceId,
+                           @Param("principalType") short principalType,
+                           @Param("principalId") long principalId,
+                           @Param("permission") String permission,
+                           @Param("upcomingWindowDays") int upcomingWindowDays);
+
+    @Select("""
+            SELECT a.id, a.space_id, a.principal_type, a.principal_id, a.permission, a.principal_key,
+                   CASE a.principal_type
+                     WHEN 1 THEN (SELECT u.display_name FROM sys_user u WHERE u.id = a.principal_id)
+                     WHEN 2 THEN (SELECT r.name FROM sys_role r WHERE r.id = a.principal_id)
+                     WHEN 3 THEN (SELECT d.name FROM sys_dept d WHERE d.id = a.principal_id)
+                   END AS principal_name,
+                   a.expires_at, a.review_due_at, a.last_reviewed_at, a.revision,
+                   (a.expires_at IS NULL OR a.expires_at > statement_timestamp()) AS active,
+                   CASE
+                     WHEN a.review_due_at <= statement_timestamp() THEN 'REVIEW_DUE'
+                     WHEN a.review_due_at <= statement_timestamp() + (#{upcomingWindowDays} * INTERVAL '1 day')
+                       OR (a.expires_at IS NOT NULL AND a.expires_at <= statement_timestamp()
+                           + (#{upcomingWindowDays} * INTERVAL '1 day')) THEN 'UPCOMING_REVIEW'
+                     WHEN a.last_reviewed_at IS NOT NULL THEN 'CONFIRMED'
+                     ELSE 'PENDING'
+                   END AS review_status
+              FROM kb_space_acl a
+             WHERE a.space_id = #{spaceId} AND a.principal_type = #{principalType}
+               AND a.principal_id = #{principalId} AND a.permission = #{permission}
+             FOR UPDATE OF a
+            """)
+    SpaceAclRecord lockAcl(
+            @Param("spaceId")
+            long spaceId,
+            @Param("principalType")
+            short principalType,
+            @Param("principalId")
+            long principalId,
+            @Param("permission")
+            String permission,
+            @Param("upcomingWindowDays")
+            int upcomingWindowDays
+    );
+
+    @Update("""
+            UPDATE kb_space_acl
+               SET expires_at = #{expiresAt,jdbcType=TIMESTAMP_WITH_TIMEZONE},
+                   review_due_at = LEAST(review_due_at,
+                       COALESCE(#{expiresAt,jdbcType=TIMESTAMP_WITH_TIMEZONE}, 'infinity'::timestamptz)),
+                   revision = revision + 1
+             WHERE space_id = #{spaceId} AND principal_type = #{principalType}
+               AND principal_id = #{principalId} AND permission = #{permission}
+               AND revision = #{expectedRevision}
+               AND (expires_at IS NULL OR expires_at > statement_timestamp())
+               AND (#{expiresAt,jdbcType=TIMESTAMP_WITH_TIMEZONE} IS NULL
+                    OR #{expiresAt,jdbcType=TIMESTAMP_WITH_TIMEZONE} > statement_timestamp())
+            """)
+    int changeAclDeadline(@Param("spaceId") long spaceId,
+                          @Param("principalType") short principalType,
+                          @Param("principalId") long principalId,
+                          @Param("permission") String permission,
+                          @Param("expectedRevision") long expectedRevision,
+                          @Param("expiresAt") OffsetDateTime expiresAt);
+
+    @Insert("""
+            INSERT INTO sys_authorization_review_event
+                (source_kind, source_grant_id, source_revision, actor_user_id, operation_scope, request_id,
+                 action, occurred_at, before_expires_at, after_expires_at, before_review_due_at, after_review_due_at)
+            VALUES ('SPACE_ACL', #{grantId}, #{revision}, #{actorUserId}, #{operationScope}, #{requestId},
+                    #{action}, statement_timestamp(), #{beforeExpiresAt,jdbcType=TIMESTAMP_WITH_TIMEZONE},
+                    #{afterExpiresAt,jdbcType=TIMESTAMP_WITH_TIMEZONE},
+                    #{beforeReviewDueAt,jdbcType=TIMESTAMP_WITH_TIMEZONE},
+                    #{afterReviewDueAt,jdbcType=TIMESTAMP_WITH_TIMEZONE})
+            """)
+    int appendAuthorizationReviewEvent(@Param("grantId") long grantId,
+                                       @Param("revision") long revision,
+                                       @Param("actorUserId") long actorUserId,
+                                       @Param("operationScope") String operationScope,
+                                       @Param("requestId") String requestId,
+                                       @Param("action") String action,
+                                       @Param("beforeExpiresAt") OffsetDateTime beforeExpiresAt,
+                                       @Param("afterExpiresAt") OffsetDateTime afterExpiresAt,
+                                       @Param("beforeReviewDueAt") OffsetDateTime beforeReviewDueAt,
+                                       @Param("afterReviewDueAt") OffsetDateTime afterReviewDueAt);
 
     /**
      * 撤销 ACL。
@@ -163,7 +297,8 @@ public interface SpaceMapper {
                   @Param("principalId") long principalId,
                   @Param("permission") String permission);
 
-    List<SpaceAclRecord> listAcl(@Param("spaceId") long spaceId);
+    List<SpaceAclRecord> listAcl(@Param("spaceId") long spaceId,
+                                 @Param("upcomingWindowDays") int upcomingWindowDays);
 
     /**
      * 判定某条授权是否已存在，用于幂等重试与"重复授予不返回失败"。

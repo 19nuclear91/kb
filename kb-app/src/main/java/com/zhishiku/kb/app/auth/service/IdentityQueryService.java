@@ -3,14 +3,16 @@ package com.zhishiku.kb.app.auth.service;
 import com.zhishiku.kb.app.auth.mapper.IdentityQueryMapper;
 import com.zhishiku.kb.app.auth.model.IdentityQueryViews.ExternalBinding;
 import com.zhishiku.kb.app.auth.model.IdentityQueryViews.PrincipalOption;
+import com.zhishiku.kb.app.auth.model.UserRoleBindingSummary;
 import com.zhishiku.kb.app.auth.model.Permission;
+import com.zhishiku.kb.app.config.AuthorizationReviewProperties;
 import com.zhishiku.kb.app.query.QueryCursor;
 import com.zhishiku.kb.app.query.QueryException;
 import com.zhishiku.kb.app.query.QueryPage;
 import com.zhishiku.kb.app.query.QueryParameters;
 import com.zhishiku.kb.common.security.IdentitySummary;
 import com.zhishiku.kb.common.security.PrincipalType;
-import com.zhishiku.kb.common.security.RoleSummary;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,10 +29,18 @@ import java.util.Map;
 public class IdentityQueryService {
     private final IdentityQueryMapper mapper;
     private final AdminQueryAccess access;
+    private final AuthorizationReviewProperties reviewProperties;
 
     public IdentityQueryService(IdentityQueryMapper mapper, AdminQueryAccess access) {
+        this(mapper, access, new AuthorizationReviewProperties(365, 365, 30));
+    }
+
+    @Autowired
+    public IdentityQueryService(IdentityQueryMapper mapper, AdminQueryAccess access,
+                                AuthorizationReviewProperties reviewProperties) {
         this.mapper = mapper;
         this.access = access;
+        this.reviewProperties = reviewProperties;
     }
 
     public QueryPage<IdentitySummary> users(Map<String, List<String>> input) {
@@ -47,7 +57,7 @@ public class IdentityQueryService {
                 row -> QueryCursor.encode("users", filters, row.userId()));
     }
 
-    public QueryPage<RoleSummary> roles(String rawUserId, Map<String, List<String>> input) {
+    public QueryPage<UserRoleBindingSummary> roles(String rawUserId, Map<String, List<String>> input) {
         access.require(Permission.IDENTITY_USER_READ);
         long userId = QueryParameters.positiveValue(rawUserId);
         var p = new QueryParameters(input, "limit", "cursor");
@@ -55,7 +65,8 @@ public class IdentityQueryService {
         var cursor = cursor(p, "user-roles", filters);
         int limit = p.limit();
         requireUser(userId);
-        return QueryPage.slice(mapper.roles(userId, cursor == null ? null : cursor.id(), limit + 1), limit,
+        return QueryPage.slice(mapper.roles(userId, cursor == null ? null : cursor.id(), limit + 1,
+                        Permission.managementReviewCodes(), reviewProperties.upcomingWindowDays()), limit,
                 row -> QueryCursor.encode("user-roles", filters, row.roleId()));
     }
 

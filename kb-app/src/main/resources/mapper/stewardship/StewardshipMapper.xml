@@ -3,8 +3,10 @@
 <mapper namespace="com.zhishiku.kb.app.document.stewardship.mapper.StewardshipMapper">
     <sql id="editGrant">
         (EXISTS (SELECT 1 FROM kb_space_acl a WHERE a.space_id = d.space_id AND a.permission = 'edit'
+            AND (a.expires_at IS NULL OR a.expires_at &gt; statement_timestamp())
             AND a.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>))
         OR EXISTS (SELECT 1 FROM kb_document_acl a WHERE a.doc_id = d.id AND a.permission = 'edit'
+            AND (a.expires_at IS NULL OR a.expires_at &gt; statement_timestamp())
             AND a.principal_key IN (<include refid="com.zhishiku.kb.app.document.mapper.DocumentReviewEligibilityMapper.userKeys"/>)))
     </sql>
     <sql id="stewardEligible">

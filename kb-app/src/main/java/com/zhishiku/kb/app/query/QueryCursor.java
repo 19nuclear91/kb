@@ -148,7 +148,7 @@ public final class QueryCursor {
                 }
                 position = positionNode.longValue();
             }
-            if (position != null && !expectedKind.equals("answer-card-impact-changes")) {
+            if (position != null && !Set.of("answer-card-impact-changes", "authorization-review").contains(expectedKind)) {
                 throw QueryException.invalid();
             }
             if (expectedKind.equals("audit")) {
@@ -160,6 +160,10 @@ public final class QueryCursor {
                     throw QueryException.invalid();
                 }
             } else if (expectedKind.equals("answer-card-impact-changes")) {
+                if (position == null || time != null || from != null || to != null) {
+                    throw QueryException.invalid();
+                }
+            } else if (expectedKind.equals("authorization-review")) {
                 if (position == null || time != null || from != null || to != null) {
                     throw QueryException.invalid();
                 }

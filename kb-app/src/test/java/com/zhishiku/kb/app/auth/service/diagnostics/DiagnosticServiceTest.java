@@ -7,6 +7,7 @@ import com.zhishiku.kb.app.auth.model.IdentityQueryViews;
 import com.zhishiku.kb.app.auth.model.IdentityRecord;
 import com.zhishiku.kb.app.auth.mapper.diagnostics.DiagnosticMapper;
 import com.zhishiku.kb.app.auth.model.diagnostics.DiagnosticFacts;
+import com.zhishiku.kb.app.config.AuthorizationReviewProperties;
 import com.zhishiku.kb.app.config.DiagnosticLimits;
 import com.zhishiku.kb.common.security.PrincipalType;
 import org.junit.jupiter.api.Test;
@@ -46,7 +47,8 @@ class DiagnosticServiceTest {
         var manager = mock(PlatformTransactionManager.class);
         when(manager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         service = new DiagnosticService(access, new DiagnosticDatabase(manager, limits, new ObjectMapper()), targets,
-                mapper, new DiagnosticEvaluator(mapper), new DiagnosticOverlay(mapper, limits), limits, users, identities);
+                mapper, new DiagnosticEvaluator(mapper), new DiagnosticOverlay(mapper, limits), limits,
+                new AuthorizationReviewProperties(365, 365, 30), users, identities);
         when(access.require("SPACE", 10, null, false)).thenReturn(resource);
         when(mapper.evaluatedAt()).thenReturn(OffsetDateTime.parse("2026-11-25T08:00:00Z"));
     }
@@ -62,11 +64,15 @@ class DiagnosticServiceTest {
 
     @Test
     void previewReadsTargetAndSourcesOnceAndReturnsEveryChangeWithoutWrites() throws Exception {
-        var target = new DiagnosticTargetLoader.Target(8, "目标", true, (short) 1, Set.of("1:8", "3:5"), false);
-        var row = new DiagnosticFacts.Acl("SPACE", 3, 5, "3:5", "部门", "view", false);
+        var target = new DiagnosticTargetLoader.Target(8, "目标", true, (short) 1, Set.of("1:8", "3:5"),
+                Set.of("1:8", "3:5"), false);
+        var row = new DiagnosticFacts.Acl("SPACE", 3, 5, "3:5", "部门", "view", false,
+                true, true, null, OffsetDateTime.parse("2027-05-24T02:00:00Z"), null, "PENDING");
         when(targets.load(8)).thenReturn(target);
         var concurrentRows = new java.util.concurrent.atomic.AtomicReference<>(List.of(row));
-        when(mapper.sources(10, null, target.keys(), 1001)).thenAnswer(call -> concurrentRows.get());
+        when(mapper.sources(10, null, target.userId(), target.historicalKeys(), 1001, 30))
+                .thenAnswer(call -> concurrentRows.get());
+        when(mapper.roleSources(8, 1001, 30)).thenReturn(List.of());
         when(mapper.grants(eq(10L), isNull(), any(), any(), eq(false))).thenAnswer(call -> {
             // 在第一次评估后改变下一次请求的事实，当前 before／after 仍使用已捕获的行集。
             List<DiagnosticFacts.Acl> captured = call.getArgument(3);
@@ -83,7 +89,8 @@ class DiagnosticServiceTest {
         assertThat(data.path("changes").get(0).path("outcome").textValue()).isEqualTo("UNCHANGED");
         assertThat(data.path("resource").path("documentId").isNull()).isTrue();
         verify(targets).load(8);
-        verify(mapper).sources(10, null, target.keys(), 1001);
+        verify(mapper).sources(10, null, target.userId(), target.historicalKeys(), 1001, 30);
+        verify(mapper).roleSources(8, 1001, 30);
         verify(mapper, never()).existingRoles(any());
         verifyNoInteractions(users, identities);
         var next = service.diagnose("SPACE", 10, false, () -> DiagnosticInputTest.read("{\"userId\":8}"));
@@ -92,15 +99,31 @@ class DiagnosticServiceTest {
 
     @Test
     void sourceLimitFailsBeforePartialEvaluation() {
-        var target = new DiagnosticTargetLoader.Target(8, "目标", true, (short) 1, Set.of("1:8"), false);
+        var target = new DiagnosticTargetLoader.Target(8, "目标", true, (short) 1, Set.of("1:8"), Set.of("1:8"), false);
         when(targets.load(8)).thenReturn(target);
         var rows = java.util.stream.IntStream.range(0, 1001)
-                .mapToObj(id -> new DiagnosticFacts.Acl("SPACE", 1, id + 1, "1:8", "显示名", "view", false)).toList();
-        when(mapper.sources(10, null, target.keys(), 1001)).thenReturn(rows);
+                .mapToObj(id -> new DiagnosticFacts.Acl("SPACE", 1, id + 1, "1:8", "显示名", "view", false,
+                        true, true, null, OffsetDateTime.parse("2027-05-24T02:00:00Z"), null, "PENDING")).toList();
+        when(mapper.sources(10, null, target.userId(), target.historicalKeys(), 1001, 30)).thenReturn(rows);
+        when(mapper.roleSources(8, 1001, 30)).thenReturn(List.of());
         assertThatThrownBy(() -> service.diagnose("SPACE", 10, false, () -> DiagnosticInputTest.read("{\"userId\":8}")))
                 .isInstanceOfSatisfying(DiagnosticException.class,
                         error -> assertThat(error.reason()).isEqualTo(DiagnosticException.Reason.DIAGNOSTIC_LIMIT_EXCEEDED));
         verify(mapper, never()).grants(anyLong(), any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void databaseTimeFailureDoesNotReturnSourcesAsPermanentOrEffective() {
+        when(mapper.evaluatedAt()).thenThrow(new org.springframework.dao.DataAccessResourceFailureException("private-time-source"));
+        when(targets.load(8)).thenReturn(new DiagnosticTargetLoader.Target(8, "目标", true, (short) 1,
+                Set.of("1:8"), Set.of("1:8"), false));
+
+        assertThatThrownBy(() -> service.diagnose("SPACE", 10, false,
+                () -> DiagnosticInputTest.read("{\"userId\":8}")))
+                .isInstanceOfSatisfying(DiagnosticException.class, error ->
+                        assertThat(error.reason()).isEqualTo(DiagnosticException.Reason.DIAGNOSTIC_UNAVAILABLE));
+        verify(mapper, never()).sources(10L, null, 8L, Set.of("1:8"), 1001, 30);
+        verify(mapper, never()).roleSources(8L, 1001, 30);
     }
 
     @Test

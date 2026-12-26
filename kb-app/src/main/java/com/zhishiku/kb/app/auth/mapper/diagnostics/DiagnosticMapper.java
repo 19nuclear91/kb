@@ -17,10 +17,22 @@ public interface DiagnosticMapper {
             long spaceId,
             @Param("documentId")
             Long documentId,
+            @Param("userId")
+            long userId,
             @Param("principalKeys")
             Set<String> principalKeys,
             @Param("fetch")
-            int fetch);
+            int fetch,
+            @Param("upcomingWindowDays")
+            int upcomingWindowDays);
+
+    List<DiagnosticFacts.Acl> roleSources(
+            @Param("userId")
+            long userId,
+            @Param("fetch")
+            int fetch,
+            @Param("upcomingWindowDays")
+            int upcomingWindowDays);
 
     List<DiagnosticFacts.Grant> grants(
             @Param("spaceId")
@@ -46,7 +58,7 @@ public interface DiagnosticMapper {
             @Param("rows")
             List<DiagnosticFacts.Acl> rows);
 
-    @Select("SELECT transaction_timestamp()")
+    @Select("SELECT statement_timestamp()")
     OffsetDateTime evaluatedAt();
 
     @Select("SELECT set_config('statement_timeout', #{millis}, true)")

@@ -18,16 +18,30 @@
     <select id="sources" resultType="com.zhishiku.kb.app.auth.model.diagnostics.DiagnosticFacts$Acl">
         SELECT a.source_kind, a.principal_type, a.principal_id, a.principal_key,
             COALESCE(CASE a.principal_type WHEN 1 THEN u.display_name WHEN 2 THEN r.name WHEN 3 THEN d.name END,
-                a.principal_id::text) AS label, a.permission, false AS proposed
+                a.principal_id::text) AS label, a.permission, false AS proposed,
+            a.active, a.target_binding_active, a.expires_at, a.review_due_at, a.last_reviewed_at, a.review_status
         FROM (
-            SELECT 'SPACE' AS source_kind, principal_type, principal_id, principal_key, permission
+            SELECT 'SPACE' AS source_kind, principal_type, principal_id, principal_key, permission,
+                expires_at, review_due_at, last_reviewed_at,
+                (expires_at IS NULL OR expires_at &gt; statement_timestamp()) AS active,
+                CASE WHEN principal_type = 2 THEN EXISTS (SELECT 1 FROM sys_user_role ur
+                    WHERE ur.user_id = #{userId} AND ur.role_id = a.principal_id
+                      AND (ur.expires_at IS NULL OR ur.expires_at &gt; statement_timestamp())) ELSE TRUE END AS target_binding_active,
+                <include refid="reviewStatus"><property name="alias" value="a"/></include> AS review_status
                 FROM kb_space_acl a WHERE space_id = #{spaceId}
                 AND <include refid="com.zhishiku.kb.app.authorization.AuthorizationRules.principalMatch"><property name="alias" value="a"/></include>
             <if test="documentId != null">
-                UNION ALL SELECT 'DOCUMENT', principal_type, principal_id, principal_key, permission
+                UNION ALL SELECT 'DOCUMENT', principal_type, principal_id, principal_key, permission,
+                    expires_at, review_due_at, last_reviewed_at,
+                    (expires_at IS NULL OR expires_at &gt; statement_timestamp()) AS active,
+                    CASE WHEN principal_type = 2 THEN EXISTS (SELECT 1 FROM sys_user_role ur
+                        WHERE ur.user_id = #{userId} AND ur.role_id = a.principal_id
+                          AND (ur.expires_at IS NULL OR ur.expires_at &gt; statement_timestamp())) ELSE TRUE END AS target_binding_active,
+                    <include refid="reviewStatus"><property name="alias" value="a"/></include> AS review_status
                     FROM kb_document_acl a WHERE doc_id = #{documentId}
                     AND <include refid="com.zhishiku.kb.app.authorization.AuthorizationRules.principalMatch"><property name="alias" value="a"/></include>
             </if>
+            ORDER BY source_kind, principal_type, principal_id, permission
             LIMIT #{fetch}
         ) a
         LEFT JOIN sys_user u ON a.principal_type = 1 AND u.id = a.principal_id
@@ -35,19 +49,41 @@
         LEFT JOIN sys_dept d ON a.principal_type = 3 AND d.id = a.principal_id
         ORDER BY a.source_kind, a.principal_type, a.principal_id, a.permission
     </select>
+    <select id="roleSources" resultType="com.zhishiku.kb.app.auth.model.diagnostics.DiagnosticFacts$Acl">
+        SELECT 'ROLE' AS source_kind, 2 AS principal_type, ur.role_id AS principal_id, '2:' || ur.role_id AS principal_key,
+            r.name AS label, rp.permission, false AS proposed,
+            (ur.expires_at IS NULL OR ur.expires_at &gt; statement_timestamp()) AS active,
+            TRUE AS target_binding_active, ur.expires_at, ur.review_due_at, ur.last_reviewed_at,
+            <include refid="reviewStatus"><property name="alias" value="ur"/></include> AS review_status
+        FROM sys_user_role ur JOIN sys_role r ON r.id = ur.role_id
+        JOIN sys_role_permission rp ON rp.role_id = ur.role_id
+        WHERE ur.user_id = #{userId} AND rp.permission = 'space:manage-all'
+        ORDER BY ur.grant_id
+        LIMIT #{fetch}
+    </select>
+    <sql id="reviewStatus">
+        CASE
+            WHEN ${alias}.review_due_at &lt;= statement_timestamp() THEN 'REVIEW_DUE'
+            WHEN ${alias}.review_due_at &lt;= statement_timestamp() + (#{upcomingWindowDays} * INTERVAL '1 day') THEN 'UPCOMING_REVIEW'
+            WHEN ${alias}.last_reviewed_at IS NOT NULL THEN 'CONFIRMED'
+            ELSE 'PENDING'
+        END
+    </sql>
     <sql id="hypothesis">
         <!-- 内存行集只作为本条 SELECT 的 CTE 参数，不写回 ACL，不作为业务执行资格。 -->
-        WITH diagnostic_rows(source_kind, principal_key, permission) AS (
+        WITH diagnostic_rows(source_kind, principal_key, permission, expires_at) AS (
             <choose>
                 <when test="rows != null and rows.size() > 0">
-                    VALUES <foreach collection="rows" item="row" separator=",">(CAST(#{row.sourceKind} AS text), CAST(#{row.principalKey} AS text), CAST(#{row.permission} AS text))</foreach>
+                    VALUES <foreach collection="rows" item="row" separator=",">(CAST(#{row.sourceKind} AS text), CAST(#{row.principalKey} AS text), CAST(#{row.permission} AS text), CAST(#{row.expiresAt} AS timestamptz))</foreach>
                 </when>
-                <otherwise>SELECT NULL::text, NULL::text, NULL::text WHERE FALSE</otherwise>
+                <otherwise>SELECT NULL::text, NULL::text, NULL::text, NULL::timestamptz WHERE FALSE</otherwise>
             </choose>
         ), diagnostic_space AS (
-            SELECT CAST(#{spaceId} AS bigint) AS space_id, principal_key, permission FROM diagnostic_rows WHERE source_kind = 'SPACE'
+            SELECT CAST(#{spaceId} AS bigint) AS space_id, principal_key, permission, expires_at
+                FROM diagnostic_rows WHERE source_kind = 'SPACE'
         ), diagnostic_document AS (
-            SELECT CAST(#{documentId,jdbcType=BIGINT} AS bigint) AS doc_id, principal_key, permission FROM diagnostic_rows WHERE source_kind = 'DOCUMENT'
+            SELECT CAST(#{documentId,jdbcType=BIGINT} AS bigint) AS doc_id, principal_key, permission, expires_at
+                FROM diagnostic_rows WHERE source_kind = 'DOCUMENT'
         )
     </sql>
     <select id="grants" resultType="com.zhishiku.kb.app.auth.model.diagnostics.DiagnosticFacts$Grant">

@@ -114,6 +114,7 @@ public interface DocumentRelocationMapper {
             SELECT a.principal_type AS principalType, a.principal_id AS principalId
               FROM kb_space_acl a
              WHERE a.space_id = #{spaceId} AND a.permission = 'view'
+               AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp())
              ORDER BY a.principal_type, a.principal_id
             """)
     List<SpaceViewPrincipal> listViewPrincipals(@Param("spaceId") long spaceId);

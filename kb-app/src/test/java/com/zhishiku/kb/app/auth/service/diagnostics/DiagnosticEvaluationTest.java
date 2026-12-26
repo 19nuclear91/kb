@@ -26,12 +26,13 @@ import static org.mockito.Mockito.when;
 class DiagnosticEvaluationTest {
     private final DiagnosticMapper mapper = mock(DiagnosticMapper.class);
     private final DiagnosticEvaluator evaluator = new DiagnosticEvaluator(mapper);
-    private final DiagnosticTargetLoader.Target target = new DiagnosticTargetLoader.Target(8, "目标", true, (short) 1, Set.of("1:8", "3:5"), false);
+    private final DiagnosticTargetLoader.Target target = new DiagnosticTargetLoader.Target(8, "目标", true, (short) 1,
+            Set.of("1:8", "3:5"), Set.of("1:8", "3:5"), false);
     private final DiagnosticAccess.Resource resource = new DiagnosticAccess.Resource(7, "DOCUMENT", 10, 20L, false);
 
     @Test
     void identityBlockDoesNotReadAclOrVersionsAndNoDocumentHasPriority() {
-        var blocked = new DiagnosticTargetLoader.Target(8, "目标", false, (short) 0, Set.of(), false);
+        var blocked = new DiagnosticTargetLoader.Target(8, "目标", false, (short) 0, Set.of(), Set.of(), false);
         var result = evaluator.evaluate(resource, blocked, List.of());
         assertThat(result.currentVersionAccess().status()).isEqualTo("NOT_EVALUATED");
         assertThat(result.documentPermissions()).allMatch(permission -> permission.grantMatch().equals("NOT_EVALUATED"));
@@ -69,15 +70,19 @@ class DiagnosticEvaluationTest {
 
     @Test
     void globalManageHasOnlyFixedManagementSourceAndNeverGrantsReading() {
-        var global = new DiagnosticTargetLoader.Target(8, "目标", true, (short) 1, Set.of("1:8"), true);
+        var global = new DiagnosticTargetLoader.Target(8, "目标", true, (short) 1,
+                Set.of("1:8", "2:2"), Set.of("1:8", "2:2"), true);
+        var roleManage = new DiagnosticFacts.Acl("ROLE", 2, 2, "2:2", "系统管理员", "space:manage-all",
+                false, true, true, null, java.time.OffsetDateTime.parse("2027-05-24T02:00:00Z"), null, "CONFIRMED");
         when(mapper.grants(10, 20L, global.keys(), List.of(), true)).thenReturn(DiagnosticEvaluator.SPACE_PERMISSIONS.stream()
                 .map(permission -> new DiagnosticFacts.Grant(permission, permission.equals("manage"), false)).toList());
         when(mapper.current(10, 20, (short) 1, global.keys(), List.of()))
                 .thenReturn(new DiagnosticFacts.Current(true, true, true, false, false));
-        var result = evaluator.evaluate(resource, global, List.of());
-        assertThat(result.sources()).containsExactly(new DiagnosticViews.Source("GLOBAL_MANAGEMENT", "GLOBAL_MANAGEMENT",
-                null, null, "全局空间管理资格", "manage", "EXISTING"));
-        assertThat(result.spacePermissions().getLast().sourceKeys()).containsExactly("GLOBAL_MANAGEMENT");
+        var result = evaluator.evaluate(resource, global, List.of(roleManage));
+        assertThat(result.sources()).containsExactly(new DiagnosticViews.Source("ROLE:2:2:space:manage-all", "ROLE",
+                "ROLE", "2", "系统管理员", "space:manage-all", "EXISTING", "ACTIVE", null,
+                "2027-05-24T02:00Z", null, "CONFIRMED"));
+        assertThat(result.spacePermissions().getLast().sourceKeys()).containsExactly("ROLE:2:2:space:manage-all");
         assertThat(result.spacePermissions().subList(0, 5)).allMatch(permission -> permission.grantMatch().equals("NOT_MATCHED"));
         assertThat(result.documentPermissions()).allMatch(permission -> permission.sourceKeys().isEmpty());
         assertThat(result.currentVersionAccess().view()).isEqualTo("DENIED");
@@ -107,7 +112,8 @@ class DiagnosticEvaluationTest {
 
     @Test
     void twoRoleSourcesRemainDistinctAndRevokingOneKeepsTheOtherEffective() {
-        var member = new DiagnosticTargetLoader.Target(8, "目标", true, (short) 1, Set.of("1:8", "2:2", "2:3"), false);
+        var member = new DiagnosticTargetLoader.Target(8, "目标", true, (short) 1,
+                Set.of("1:8", "2:2", "2:3"), Set.of("1:8", "2:2", "2:3"), false);
         var rows = List.of(row("SPACE", 2, 2, "view"), row("SPACE", 2, 3, "view"));
         fixedGrants(true, true, false);
         when(mapper.current(anyLong(), anyLong(), anyShort(), any(), any()))
@@ -170,6 +176,49 @@ class DiagnosticEvaluationTest {
     }
 
     @Test
+    void expiredAndInactiveRoleSourcesRemainVisibleButDoNotAffectAuthorization() {
+        var expired = new DiagnosticFacts.Acl("SPACE", 1, 8, "1:8", "目标", "view", false,
+                false, true, java.time.OffsetDateTime.parse("2026-11-25T07:59:59Z"),
+                java.time.OffsetDateTime.parse("2026-11-25T07:59:59Z"), null, "REVIEW_DUE");
+        fixedGrants(false, false, false);
+        when(mapper.current(anyLong(), anyLong(), anyShort(), any(), any()))
+                .thenReturn(new DiagnosticFacts.Current(true, true, true, false, false));
+
+        var expiredResult = evaluator.evaluate(resource, target, List.of(expired));
+        assertThat(expiredResult.sources().getFirst().authorizationStatus()).isEqualTo("EXPIRED");
+        assertThat(expiredResult.sources().getFirst().reviewStatus()).isEqualTo("REVIEW_DUE");
+        assertThat(expiredResult.sources().getFirst().expiresAt()).isEqualTo("2026-11-25T07:59:59Z");
+        assertThat(expiredResult.spacePermissions().getFirst().sourceKeys()).isEmpty();
+
+        var inactiveRole = new DiagnosticFacts.Acl("SPACE", 2, 2, "2:2", "角色", "view", false,
+                true, false, null, java.time.OffsetDateTime.parse("2027-05-24T02:00:00Z"), null, "PENDING");
+        var inactiveResult = evaluator.evaluate(resource, target, List.of(inactiveRole));
+        assertThat(inactiveResult.sources().getFirst().authorizationStatus()).isEqualTo("INACTIVE_FOR_TARGET");
+        assertThat(inactiveResult.documentPermissions().getFirst().sourceKeys()).isEmpty();
+    }
+
+    @Test
+    void activeRoleSourcePreservesThePermissionUnionAfterDirectGrantExpiry() {
+        var member = new DiagnosticTargetLoader.Target(8, "目标", true, (short) 1,
+                Set.of("1:8", "2:2"), Set.of("1:8", "2:2"), false);
+        var expiredDirect = new DiagnosticFacts.Acl("SPACE", 1, 8, "1:8", "目标", "view", false,
+                false, true, java.time.OffsetDateTime.parse("2026-11-25T07:59:59Z"),
+                java.time.OffsetDateTime.parse("2026-11-25T07:59:59Z"), null, "REVIEW_DUE");
+        var activeRole = new DiagnosticFacts.Acl("SPACE", 2, 2, "2:2", "角色", "view", false,
+                true, true, null, java.time.OffsetDateTime.parse("2027-05-24T02:00:00Z"), null, "PENDING");
+        fixedGrants(true, true, false);
+        when(mapper.current(anyLong(), anyLong(), anyShort(), any(), any()))
+                .thenReturn(new DiagnosticFacts.Current(true, true, true, true, false));
+
+        var result = evaluator.evaluate(resource, member, List.of(expiredDirect, activeRole));
+
+        assertThat(result.documentPermissions().getFirst().sourceKeys()).containsExactly("SPACE:2:2:view");
+        assertThat(result.currentVersionAccess().view()).isEqualTo("ALLOWED");
+        assertThat(result.sources()).extracting(DiagnosticViews.Source::authorizationStatus)
+                .containsExactly("EXPIRED", "ACTIVE");
+    }
+
+    @Test
     void documentRevokeKeepsSpaceGrantAndSelfManageRemovalDoesNotChangeActorContext() {
         var space = row("SPACE", 1, 8, "download");
         var exception = row("DOCUMENT", 1, 8, "download");
@@ -205,6 +254,7 @@ class DiagnosticEvaluationTest {
     }
 
     private static DiagnosticFacts.Acl row(String kind, int type, long id, String permission) {
-        return new DiagnosticFacts.Acl(kind, type, id, type + ":" + id, "显示名", permission, false);
+        return new DiagnosticFacts.Acl(kind, type, id, type + ":" + id, "显示名", permission, false,
+                true, true, null, java.time.OffsetDateTime.parse("2027-05-24T02:00:00Z"), null, "PENDING");
     }
 }

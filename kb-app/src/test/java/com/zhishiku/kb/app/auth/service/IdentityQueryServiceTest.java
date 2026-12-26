@@ -6,11 +6,11 @@ import com.zhishiku.kb.app.auth.model.IdentityQueryViews.ExternalBinding;
 import com.zhishiku.kb.app.auth.model.IdentityQueryViews.PrincipalOption;
 import com.zhishiku.kb.app.auth.model.IdentityQueryViews.UserLabel;
 import com.zhishiku.kb.app.auth.model.Permission;
+import com.zhishiku.kb.app.auth.model.UserRoleBindingSummary;
 import com.zhishiku.kb.app.query.QueryException;
 import com.zhishiku.kb.app.query.QueryParameters;
 import com.zhishiku.kb.common.security.IdentitySummary;
 import com.zhishiku.kb.common.security.PrincipalType;
-import com.zhishiku.kb.common.security.RoleSummary;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
@@ -51,12 +51,15 @@ class IdentityQueryServiceTest {
         var access = mock(AdminQueryAccess.class);
         var service = new IdentityQueryService(mapper, access);
         when(mapper.userExists(8)).thenReturn(true);
-        when(mapper.roles(8, null, 2)).thenReturn(List.of(new RoleSummary(1, "R1", "甲"), new RoleSummary(2, "R2",
-                "乙")));
+        UserRoleBindingSummary first = new UserRoleBindingSummary(1, "R1", "甲", false, 101L, null, null, null,
+                1L, null, null);
+        UserRoleBindingSummary second = new UserRoleBindingSummary(2, "R2", "乙", false, 102L, null, null, null,
+                1L, null, null);
+        when(mapper.roles(8, null, 2, Permission.managementReviewCodes(), 30)).thenReturn(List.of(first, second));
         var page = service.roles("8", Map.of("limit", List.of("1")));
-        assertThat(page.items().getFirst()).isEqualTo(new RoleSummary(1, "R1", "甲"));
+        assertThat(page.items().getFirst()).isEqualTo(first);
         assertThatThrownBy(() -> service.roles("9", Map.of("cursor", List.of(page.nextCursor())))).isInstanceOf(QueryException.class);
-        when(mapper.roles(8, null, 21)).thenReturn(List.of());
+        when(mapper.roles(8, null, 21, Permission.managementReviewCodes(), 30)).thenReturn(List.of());
         assertThat(service.roles("8", Map.of()).items()).isEmpty();
         assertThatThrownBy(() -> service.roles("9", Map.of())).isInstanceOfSatisfying(QueryException.class,
                 e -> assertThat(e.status()).isEqualTo(404));
