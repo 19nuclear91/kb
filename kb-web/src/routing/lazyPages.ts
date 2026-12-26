@@ -33,6 +33,7 @@ export const DocumentPanelPage = lazyPage(() => import('../admin/DocumentPanelPa
 export const EmbeddingPage = lazyPage(() => import('../admin/EmbeddingPage.vue'));
 export const ParseDeadLettersPage = lazyPage(() => import('../admin/ParseDeadLettersPage.vue'));
 export const AuditsPage = lazyPage(() => import('../admin/AuditsPage.vue'));
+export const AuthorizationReviewsPage = lazyPage(() => import('../admin/AuthorizationReviewsPage.vue'));
 export const AiUsagePage = lazyPage(() => import('../admin/AiUsagePage.vue'));
 export const AiAuditsPage = lazyPage(() => import('../admin/AiAuditsPage.vue'));
 export const OperationsReportsPage = lazyPage(() => import('../admin/OperationsReportsPage.vue'));

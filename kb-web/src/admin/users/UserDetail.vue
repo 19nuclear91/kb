@@ -7,7 +7,7 @@ import Feedback from '../../ui/Feedback.vue';
 import { useSession } from '../../SessionProvider';
 import type { QueryPage } from '../../types';
 import { perm, useAdminAccess } from '../access';
-import { adminPaths } from '../api';
+import { adminPaths, adminWrites } from '../api';
 import { useAdminResource, useCursorList } from '../hooks';
 import type { AdminUser, RoleSummary } from '../types';
 import Note from '../Note.vue';
@@ -19,6 +19,9 @@ import PasswordDialog from './PasswordDialog.vue';
 import ClearanceDialog from './ClearanceDialog.vue';
 import AssignRoleDialog from './AssignRoleDialog.vue';
 import RevokeRoleDialog from './RevokeRoleDialog.vue';
+import ResourceWriteDialog from '../ResourceWriteDialog.vue';
+import AuthorizationDeadlineFields from '../AuthorizationDeadlineFields.vue';
+import { deadlineFromForm } from '../authorizationDeadline';
 
 const props = defineProps<{ userId: string; departments: Departments }>();
 const emit = defineEmits<{ close: []; changed: [] }>();
@@ -26,7 +29,7 @@ type Dialog = 'department' | 'enabled' | 'password' | 'clearance' | 'assign' | {
 const auth = useSession(), access = useAdminAccess();
 const detail = useAdminResource<AdminUser>(signal => auth.session.json(adminPaths.user(props.userId), { signal }), () => `user:${props.userId}`);
 const roles = useCursorList<RoleSummary>((cursor, signal) => auth.session.json<QueryPage<RoleSummary>>(adminPaths.userRoles(props.userId, cursor), { signal }), () => `user-roles:${props.userId}`);
-const dialog = shallowRef<Dialog | null>(null), receipt = ref(''), lifecycleRevision = ref(0);
+const dialog = shallowRef<Dialog | null>(null), deadlineRole = shallowRef<RoleSummary | null>(null), receipt = ref(''), lifecycleRevision = ref(0);
 function refreshDetail() {
   detail.reload(); lifecycleRevision.value++;
 }
@@ -80,8 +83,11 @@ function lifecycleChanged() {
       </ElSpace>
       <Note v-if="access.has(perm.userWrite) && !deptRead">{{ missingDepartments }}</Note><Note v-if="access.has(perm.clearance) && self">不能调整本人的密级。</Note>
       <h3 class="admin-subtitle">绑定角色</h3>
-      <ul v-if="roles.items.length" class="admin-list"><li v-for="role in roles.items" :key="role.roleId"><span>{{ role.name }} <span class="muted">{{ role.code }}</span></span>
-        <ElButton v-if="roleAssign" size="small" :aria-label="`解除角色 ${role.code}`" @click="dialog = { revoke: role }">解除绑定</ElButton></li></ul>
+       <ul v-if="roles.items.length" class="admin-list"><li v-for="role in roles.items" :key="role.roleId"><span>{{ role.name }} <span class="muted">{{ role.code }}</span>
+         <ElTag v-if="role.managementReviewScope" size="small" type="warning">管理复核角色</ElTag><ElTag v-if="role.managementReviewScope && role.active === false" size="small">已到期</ElTag>
+         <span v-if="role.managementReviewScope" class="muted">到期：{{ role.expiresAt ? new Date(role.expiresAt).toLocaleString() : '永久' }}；复核：{{ role.reviewDueAt ? new Date(role.reviewDueAt).toLocaleString() : '未知' }}{{ role.reviewStatus === 'REVIEW_DUE' ? '（复核逾期）' : '' }}</span></span>
+         <ElButton v-if="role.managementReviewScope && role.active !== false && role.revision !== undefined" size="small" :disabled="!roleAssign" @click="deadlineRole = role">修改期限</ElButton>
+         <ElButton v-if="roleAssign" size="small" :aria-label="`解除角色 ${role.code}`" @click="dialog = { revoke: role }">解除绑定</ElButton></li></ul>
       <Feedback v-else-if="roles.loading || roles.error" :loading="roles.loading" :error="roles.error" :retry="roles.reload" /><p v-else class="muted">尚未绑定角色。</p>
       <KbAlert v-if="roles.items.length > 0 && roles.error" type="error" :title="roles.error" style="margin-top: 8px"><template #action><ElButton @click="roles.more">重试读取</ElButton></template></KbAlert>
       <ElButton v-if="roles.items.length > 0 && roles.hasMore && !roles.error" size="small" :loading="roles.loading" @click="roles.more">更多绑定角色</ElButton>
@@ -94,6 +100,10 @@ function lifecycleChanged() {
     <PasswordDialog v-if="user && dialog === 'password' && access.has(perm.password)" :user="user" :on-refresh="refreshDetail" @close="dialog = null" @done="done('密码已重置，该账号下次登录需修改密码。', 'detail')" />
     <ClearanceDialog v-if="user && dialog === 'clearance' && access.has(perm.clearance) && !self" :user="user" :refreshing="detail.loading" :on-refresh="refreshDetail" @close="dialog = null" @done="done('密级已调整。', 'detail')" />
     <AssignRoleDialog v-if="user && dialog === 'assign' && roleAssign && roleRead" :user="user" :bound="roles.items" :on-refresh="refreshRoles" @close="dialog = null" @done="done('角色已分配。', 'roles')" />
-    <RevokeRoleDialog v-if="user && dialog && typeof dialog === 'object' && roleAssign" :user="user" :role="dialog.revoke" :on-refresh="refreshRoles" @close="dialog = null" @done="done('角色绑定已解除。', 'roles')" />
+     <RevokeRoleDialog v-if="user && dialog && typeof dialog === 'object' && roleAssign" :user="user" :role="dialog.revoke" :on-refresh="refreshRoles" @close="dialog = null" @done="done('角色绑定已解除。', 'roles')" />
+     <ResourceWriteDialog v-if="user && deadlineRole" title="修改管理角色绑定期限" :scope="`user-role-deadline:${props.userId}:${deadlineRole.roleId}`" :on-refresh="refreshRoles" :build="data => adminWrites.changeRoleDeadline(props.userId, deadlineRole!.roleId, deadlineRole!.revision!, deadlineFromForm(data))" :on-done="() => { deadlineRole = null; refreshRoles(); access.check(true); }" @close="deadlineRole = null">
+       <p>用户 {{ user.username }} 的角色“{{ deadlineRole.name }}”（{{ deadlineRole.code }}）原到期时间：{{ deadlineRole.expiresAt ? new Date(deadlineRole.expiresAt).toLocaleString() : '永久' }}。</p>
+       <AuthorizationDeadlineFields :expires-at="deadlineRole.expiresAt" />
+     </ResourceWriteDialog>
   </KbDrawer>
 </template>

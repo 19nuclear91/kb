@@ -18,7 +18,7 @@ import RenameRoleDialog from './roles/RenameRoleDialog.vue';
 import DeleteRoleDialog from './roles/DeleteRoleDialog.vue';
 
 type Dialog = 'create' | 'rename' | 'delete';
-type Pending = { permission: string; description: string; granted: boolean };
+type Pending = { permission: string; description: string; granted: boolean; entersReviewScope: boolean; leavesReviewScope: boolean };
 const auth = useSession(), access = useAdminAccess(), roleWrite = computed(() => access.has(perm.roleWrite));
 const selected = ref<string | null>(null), dialog = ref<Dialog | null>(null), receipt = ref(''), pending = shallowRef<Pending | null>(null);
 const roles = useAdminResource<RoleSummary[]>(signal => auth.session.json(adminPaths.roles, { signal }), 'roles');
@@ -82,7 +82,11 @@ function permissionChange(item: PermissionSummary) {
       (event.target as HTMLInputElement).checked = granted.value.has(item.code);
     }
     if (roleWrite.value && !locked.value && !detail.loading) {
-      pending.value = { permission: item.code, description: item.description, granted: value === true };
+       const next = new Set(granted.value);
+       if (value === true) next.add(item.code); else next.delete(item.code);
+       const nextScope = catalog.data?.some(entry => next.has(entry.code) && entry.managementReviewScope === true) ?? false;
+       pending.value = { permission: item.code, description: item.description, granted: value === true,
+         entersReviewScope: !role.value?.managementReviewScope && nextScope, leavesReviewScope: !!role.value?.managementReviewScope && !nextScope };
     }
   };
 }
@@ -105,7 +109,9 @@ const refresh = () => { roles.reload(); detail.reload(); };
     <p v-if="!selected" class="muted">选择左侧角色查看功能权限。</p>
     <KbAlert v-else-if="missing" type="warning" show-icon title="该角色不存在或已被删除，角色目录已重新读取。"><template #action><ElButton @click="selected = null">清除选择</ElButton></template></KbAlert>
     <Feedback v-else-if="!role" :loading="detail.loading" :error="detail.error" :retry="detail.reload" />
-    <template v-else><h2>{{ role.name }} <span class="muted">{{ role.code }}</span></h2>
+     <template v-else><h2>{{ role.name }} <span class="muted">{{ role.code }}</span></h2>
+       <KbAlert v-if="role.managementReviewScope" type="warning" title="此角色属于管理角色复核范围"><p>触发权限：{{ role.managementReviewPermissions?.join('、') || '服务端目录已标记' }}。用户绑定会展示期限与复核状态。</p></KbAlert>
+       <KbAlert v-else type="info" title="此角色不属于管理角色复核范围">分类由服务端权限目录决定，不按角色名称或 code 推断。</KbAlert>
       <ElSpace v-if="roleWrite" style="margin-bottom: 12px"><ElButton :disabled="locked || detail.loading" @click="dialog = 'rename'">改名</ElButton><ElButton type="danger" plain :disabled="locked || detail.loading" @click="dialog = 'delete'">删除角色</ElButton></ElSpace>
       <KbAlert v-if="detail.error" type="error" :title="detail.error" style="margin-bottom: 12px"><template #action><ElButton @click="detail.reload">重新读取</ElButton></template></KbAlert>
       <WriteNotice :write="toggle" :on-retry="retry" :on-verify="detail.reload" />
@@ -120,7 +126,9 @@ const refresh = () => { roles.reload(); detail.reload(); };
     </template>
   </section></div>
   <KbDialog v-if="ask && role" :title="ask.granted ? '授予权限' : '撤销权限'" open @close="pending = null">
-    <p>{{ ask.granted ? '为' : '从' }}角色“{{ role.name }}”{{ ask.granted ? '授予' : '撤销' }}“{{ ask.description }}”（{{ ask.permission }}）？本次只提交这一项。</p>
+     <p>{{ ask.granted ? '为' : '从' }}角色“{{ role.name }}”{{ ask.granted ? '授予' : '撤销' }}“{{ ask.description }}”（{{ ask.permission }}）？本次只提交这一项。</p>
+     <p v-if="ask.entersReviewScope">该角色将进入管理角色复核范围；现有用户绑定会成为复核对象，页面不推导具体用户影响。</p>
+     <p v-else-if="ask.leavesReviewScope">该角色将退出管理角色复核范围；历史绑定与复核事实保留，页面不推导用户当前功能权限。</p>
     <template #footer><ElSpace><ElButton @click="pending = null">取消</ElButton><ElButton type="primary" @click="confirmToggle">{{ ask.granted ? '确认授予' : '确认撤销' }}</ElButton></ElSpace></template>
   </KbDialog>
   <CreateRoleDialog v-if="roleWrite && dialog === 'create'" @close="dialog = null" @done="done(`角色 ${$event.name} 已创建，当前没有任何功能权限。`, $event.roleId)" />

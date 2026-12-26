@@ -3,15 +3,16 @@ import type { Space } from '../types';
 import { adminWrite, AdminError, exactVersion, level, numericId, searchText, type WriteIntent } from './api';
 import type { Version } from './types';
 import type { Session } from '../session';
+import { deadlineBody, type DeadlineOptions } from './authorizationDeadline';
 
 export interface AdminSpace extends Space { code: string; description: string | null; version: Version }
 export type PrincipalType = 'USER' | 'ROLE' | 'DEPT';
 export type ResourceKind = 'spaces' | 'documents';
 export type AclPermission = 'view' | 'download' | 'edit' | 'review' | 'comment' | 'manage';
 export interface Principal { principalType: PrincipalType; principalId: string; label: string }
-export interface Acl { id: string; spaceId: string; principalType: PrincipalType; principalId: string; principalKey: string; principalName: string; permission: AclPermission }
+export interface Acl { id: string; grantId?: string; spaceId: string; principalType: PrincipalType; principalId: string; principalKey: string; principalName: string; permission: AclPermission; expiresAt?: string | null; reviewDueAt?: string; lastReviewedAt?: string | null; revision?: number | bigint; active?: boolean; reviewStatus?: string }
 export interface GrantResult { acl: Acl; alreadyGranted: boolean; clearanceBlockedPrincipalCount: number | bigint }
-export interface BatchGrantItem { principalType: PrincipalType; principalId: string; permission: AclPermission; alreadyGranted: boolean }
+export interface BatchGrantItem { principalType: PrincipalType; principalId: string; permission: AclPermission; alreadyGranted: boolean; revision?: number | bigint; expiresAt?: string | null; reviewDueAt?: string }
 export interface BatchGrantResult { spaceId: string; items: BatchGrantItem[]; grantedCount: number; alreadyGrantedCount: number; clearanceBlockedPrincipalCount: number | bigint; replayed: boolean }
 export interface BatchRevokeItem { principalType: PrincipalType; principalId: string; permission: AclPermission }
 export interface BatchRevokeResult { spaceId: string; items: (BatchRevokeItem & { removed: boolean })[]; removedCount: number; absentCount: number; replayed: boolean }
@@ -87,8 +88,8 @@ export const spaceWrites = {
   delete: (id: string): WriteIntent => ({ method: 'DELETE', path: spacePaths.space(id) }),
   /** 管理端整文档删除：无请求体，请求标识只在 X-Request-Id；资格由服务端按当前所属空间 manage 判定。 */
   deleteDocument: (id: string): WriteIntent => ({ method: 'DELETE', path: resource('documents', id) }),
-  grant: (kind: ResourceKind, id: string, principal: Principal, permission: AclPermission): WriteIntent => ({ method: 'POST', path: spacePaths.acl(kind, id), body: aclBody(kind, principal, permission) }),
-  grantBatch: (spaceId: string, principals: Principal[], permissions: AclPermission[]): WriteIntent => {
+  grant: (kind: ResourceKind, id: string, principal: Principal, permission: AclPermission, deadline?: DeadlineOptions): WriteIntent => ({ method: 'POST', path: spacePaths.acl(kind, id), body: { ...aclBody(kind, principal, permission), ...deadlineBody(deadline) } }),
+  grantBatch: (spaceId: string, principals: Principal[], permissions: AclPermission[], deadline?: DeadlineOptions): WriteIntent => {
     const unique = [...new Map(principals.map(principal => [`${principal.principalType}:${positiveId(principal.principalId)}`, principal])).values()];
     const bits = [...new Set(permissions)];
     if (!unique.length || unique.length > 50) batchInputError('请选择 1 至 50 个主体，主体上限为 50。');
@@ -98,7 +99,7 @@ export const spaceWrites = {
       principals: unique.map(principal => {
         const { principalType, principalId } = aclBody('spaces', principal, bits[0]);
         return { principalType, principalId };
-      }), permissions: bits,
+      }), permissions: bits, ...deadlineBody(deadline),
     } };
   },
   revokeBatch: (spaceId: string, items: BatchRevokeItem[]): WriteIntent => {
@@ -110,6 +111,9 @@ export const spaceWrites = {
     } };
   },
   revoke: (kind: ResourceKind, id: string, principal: Principal, permission: AclPermission): WriteIntent => ({ method: 'DELETE', path: spacePaths.acl(kind, id), body: aclBody(kind, principal, permission) }),
+  deadline: (kind: ResourceKind, id: string, principal: Principal, permission: AclPermission, expectedRevision: number | bigint, deadline?: DeadlineOptions): WriteIntent => ({
+    method: 'PUT', path: `${spacePaths.acl(kind, id)}/deadline`, body: { ...aclBody(kind, principal, permission), expectedRevision: exactVersion(expectedRevision), ...deadlineBody(deadline) },
+  }),
   relocate: (id: string, from: string, to: string, targetCategoryId: string | null, expectedMetadataVersion: Version): WriteIntent => {
     if (positiveId(from) === positiveId(to)) throw new ApiError(400);
     return { method: 'PATCH', path: `${resource('documents', id)}/space`, body: { fromSpaceId: numericId(from), toSpaceId: numericId(to),

@@ -113,4 +113,13 @@ describe('空间与文档管理契约', () => {
     const receipt = await readJson<DeleteDocumentResult>(json({ documentId: 9007199254740993n, spaceId: 9007199254740995n, replayed: true }));
     expect(receipt).toEqual({ documentId: '9007199254740993', spaceId: '9007199254740995', replayed: true });
   });
+  it('空间和文档期限写入绑定到期时间、复核周期与当前修订', () => {
+    const person = { principalType: 'USER' as const, principalId: '8', label: '甲' };
+    expect(spaceWrites.grantBatch('7', [person], ['view'], { expiresAt: '2027-01-01T00:00:00.000Z', reviewCycleDays: 90 }).body)
+      .toMatchObject({ expiresAt: '2027-01-01T00:00:00.000Z', reviewCycleDays: 90 });
+    expect(spaceWrites.grant('documents', '9', person, 'view', { expiresAt: null }).body)
+      .toMatchObject({ expiresAt: null });
+    expect(spaceWrites.deadline('spaces', '7', person, 'view', 4, { expiresAt: null }))
+      .toEqual({ method: 'PUT', path: '/api/admin/spaces/7/acl/deadline', body: { principalType: 'USER', principalId: 8n, permission: 'view', expectedRevision: 4n, expiresAt: null } });
+  });
 });

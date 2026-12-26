@@ -1,6 +1,7 @@
 import { ApiError, encodeJson, positiveId, readJson } from '../api';
 import type { Session } from '../session';
 import type { UserFilters, Version } from './types';
+import { deadlineBody, type DeadlineOptions } from './authorizationDeadline';
 
 export const ADMIN_BASE = '/api/admin/identity';
 export const SEARCH_TEXT_MAX = 128;
@@ -59,10 +60,12 @@ export const adminWrites = {
     ({ method: 'PATCH', path: `${adminPaths.user(userId)}/password`, body: { newPassword } }),
   changeClearance: (userId: string, clearanceLevel: number, version: Version): WriteIntent =>
     ({ method: 'PATCH', path: `${adminPaths.user(userId)}/clearance`, body: { clearanceLevel: level(clearanceLevel), version: exactVersion(version) } }),
-  assignRole: (userId: string, roleId: string): WriteIntent =>
-    ({ method: 'POST', path: `${adminPaths.user(userId)}/roles`, body: { roleId: numericId(roleId) } }),
+  assignRole: (userId: string, roleId: string, deadline?: DeadlineOptions): WriteIntent =>
+    ({ method: 'POST', path: `${adminPaths.user(userId)}/roles`, body: { roleId: numericId(roleId), ...deadlineBody(deadline) } }),
   revokeRole: (userId: string, roleId: string): WriteIntent =>
     ({ method: 'DELETE', path: `${adminPaths.user(userId)}/roles/${positiveId(roleId)}` }),
+  changeRoleDeadline: (userId: string, roleId: string, expectedRevision: Version, deadline?: DeadlineOptions): WriteIntent =>
+    ({ method: 'PUT', path: `${adminPaths.user(userId)}/roles/${positiveId(roleId)}/deadline`, body: { expectedRevision: exactVersion(expectedRevision), ...deadlineBody(deadline) } }),
   createDepartment: (value: { code: string; name: string; parentId: string | null }): WriteIntent =>
     ({ method: 'POST', path: departments, body: { code: value.code, name: value.name, parentId: parentOf(value.parentId) } }),
   renameDepartment: (departmentId: string, name: string, version: Version): WriteIntent =>

@@ -90,9 +90,9 @@ ID、主体 ID、空间版本和 securityVersion 按精确整数回传，保持 
 
 授权是否有效由 PostgreSQL `statement_timestamp()` 判定：`expires_at` 为空的授权保持永久语义，有限授权仅在到期时刻之前有效；等于到期时刻即失效。文档访问继续合并空间 ACL 与文档例外来源，单条来源到期不会抹去其他仍有效来源。归档空间的 `manage` 管理例外仍可读取，但其 ACL 自身到期后也不再生效。
 
-空间 ACL 接口为 `POST /api/admin/spaces/{spaceId}/acl` 和 `POST /api/admin/spaces/{spaceId}/acl/batch`。单条请求可选携带 `expiresAt`（ISO-8601 带时区；省略或 null 表示永久）及 `reviewCycleDays`（90、180、365；省略按服务端默认 365 天）；批量请求对整批使用相同期限和周期，请求标识只从 `X-Request-Id` 获取。有限期限必须晚于数据库当前时间且不超过配置上限，复核日按创建时间加所选周期计算，并截断到授权到期日。新写入和过期后重授均递增 `revision`，重授开始新复核周期并清空该修订的最近确认时间；未到期已存在条目保持原期限、复核日和修订，回执如实返回现有值。
+空间 ACL 接口为 `POST /api/admin/spaces/{spaceId}/acl` 和 `POST /api/admin/spaces/{spaceId}/acl/batch`。单条请求可选携带 `expiresAt`（ISO-8601 带时区；省略或 null 表示永久）及 `reviewCycleDays`（90、180、365；省略按服务端默认 365 天）；批量请求对整批使用相同期限和周期，请求标识只从 `X-Request-Id` 获取。有限期限必须晚于数据库当前时间且不超过配置上限，复核日按创建时间加所选周期计算，并截断到授权到期日。新写入和过期后重授均递增 `revision`，重授开始新复核周期并清空该修订的最近确认时间；未到期已存在条目保持原期限、复核日和修订，回执如实返回现有值。管理页面用“永久授权/限时授权”明确选择期限，批量授予对整批使用同一到期时间，已存在的未到期条目不会静默改期。
 
-空间授权清单返回 `expiresAt`、`reviewDueAt`、`lastReviewedAt`、`revision`、`active` 和 `reviewStatus`。`active` 表示该 ACL 行是否尚未到期；复核状态可为 PENDING、UPCOMING_REVIEW、REVIEW_DUE 或 CONFIRMED。距离复核日或授权到期不超过配置窗口时标记 UPCOMING_REVIEW，状态不代替授权有效性。
+空间授权清单返回 `expiresAt`、`reviewDueAt`、`lastReviewedAt`、`revision`、`active` 和 `reviewStatus`。`active` 表示该 ACL 行是否尚未到期；复核状态可为 PENDING、UPCOMING_REVIEW、REVIEW_DUE 或 CONFIRMED。距离复核日或授权到期不超过配置窗口时标记 UPCOMING_REVIEW，状态不代替授权有效性。页面分别展示“授权有效/已到期”和“复核逾期/即将复核”，期限或复核字段读取失败时保留原有错误处理，不显示成永久授权。
 
 单条期限修改使用 `PUT /api/admin/spaces/{spaceId}/acl/deadline`，请求携带 `principalType`、`principalId`、`permission`、`expectedRevision`、新的 `expiresAt`（null 表示改为永久）和 `requestId` 或 `X-Request-Id`。该操作只改到期时刻并递增修订；最近确认时间不清空，复核日期保持原值，若缩短期限则复核日最多截断到新的到期日。到期授权不得通过期限修改恢复，必须使用新的授予意图；修订不符或授权已到期返回 409。manage 变更仍要求 `space:grant-manage`，其他权限继续要求目标空间管理资格。
 
@@ -102,9 +102,9 @@ ID、主体 ID、空间版本和 securityVersion 按精确整数回传，保持 
 
 批量路由返回 404/405 时显示“当前服务不支持批量授予”，保留已选内容并禁用授予；即使只选一个主体和一个权限位，也不回退单条调用。授权列表与单条撤销继续可用。部署时先发布后端再发布前端；回退前端可恢复原单条授予交互，不需要数据库迁移。
 
-文档例外继续使用单选主体、单权限位与单条接口；类型或搜索条件变化、候选读取失败都会清空旧选择，不展示批量确认摘要，也不调用空间批量接口。授予请求可选带同一格式的 `expiresAt` 和 `reviewCycleDays`，只接受 view、download、edit、comment。未到期已有例外不会因重复授予改期；到期后用新请求标识重授会递增该 ACL 修订并建立新复核周期。
+文档例外继续使用单选主体、单权限位与单条接口；类型或搜索条件变化、候选读取失败都会清空旧选择，不展示批量确认摘要，也不调用空间批量接口。授予请求可选带同一格式的 `expiresAt` 和 `reviewCycleDays`，只接受 view、download、edit、comment。页面明确选择永久或限时期限，列表分别显示例外是否有效、到期时间和复核状态；manage/review 仍被表单与服务端白名单拒绝。未到期已有例外不会因重复授予改期；到期后用新请求标识重授会递增该 ACL 修订并建立新复核周期。
 
-文档例外期限修改使用 `PUT /api/admin/documents/{documentId}/acl/deadline`，携带主体、权限位、`expectedRevision`、新 `expiresAt`（null 表示永久）以及 `requestId` 或 `X-Request-Id`。服务端先锁定文档行，再按文档当前所属空间重新检查管理资格，避免搬迁与期限写入交错；成功仅修改到期时刻并递增修订，复核历史保持不变。已到期例外不能通过期限修改恢复；文档例外到期后，所属空间 ACL 仍独立参与访问并集。管理列表返回真实当前所属 `spaceId`、有效状态、复核状态、期限和修订，读取失效或期限事实不完整时不回退成永久授权。
+文档例外期限修改使用 `PUT /api/admin/documents/{documentId}/acl/deadline`，携带主体、权限位、`expectedRevision`、新 `expiresAt`（null 表示永久）以及 `requestId` 或 `X-Request-Id`。服务端先锁定文档行，再按文档当前所属空间重新检查管理资格，避免搬迁与期限写入交错；成功仅修改到期时刻并递增修订，复核历史保持不变。页面沿用原写入核对绑定，结果未知时保留原主体、权限、修订和期限意图，不自动重发。已到期例外不能通过期限修改恢复；文档例外到期后，所属空间 ACL 仍独立参与访问并集。管理列表返回真实当前所属 `spaceId`、有效状态、复核状态、期限和修订，读取失效或期限事实不完整时不回退成永久授权。
 
 空间授权列表的可撤销行带复选框，manage 行需 `space:grant-manage` 才可选择。选择按主体类型、主体 ID 和权限位保存，
 不依赖 ACL 行 ID；成功重读后消失的条目从选择中移除，同身份资格重核保留草稿，身份切换清空。

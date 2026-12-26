@@ -18,16 +18,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 class AuthorizationSqlExpiryInventoryTest {
     private static final Map<String, Integer> XML_AUTHORIZATION_PREDICATES = Map.ofEntries(
             Map.entry("/mapper/SearchMapper.xml", 1),
-            Map.entry("/mapper/DocumentReviewEligibilityMapper.xml", 3),
+            Map.entry("/mapper/DocumentReviewEligibilityMapper.xml", 4),
             Map.entry("/mapper/DocumentMapper.xml", 1),
             Map.entry("/mapper/DocumentCommentTargetMapper.xml", 2),
             Map.entry("/mapper/DocumentReviewMapper.xml", 1),
             Map.entry("/mapper/health/HealthScanMapper.xml", 2),
             Map.entry("/mapper/stewardship/StewardshipMapper.xml", 2),
-            Map.entry("/mapper/answercard/AnswerCardQueryMapper.xml", 4),
-            Map.entry("/mapper/answercard/AnswerCardImpactQueryMapper.xml", 3),
-            Map.entry("/mapper/answercard/AnswerCardImpactWorkMapper.xml", 6),
-            Map.entry("/mapper/UserNotificationMapper.xml", 5));
+            Map.entry("/mapper/answercard/AnswerCardQueryMapper.xml", 7),
+            Map.entry("/mapper/answercard/AnswerCardImpactQueryMapper.xml", 5),
+            Map.entry("/mapper/answercard/AnswerCardImpactWorkMapper.xml", 10),
+            Map.entry("/mapper/UserNotificationMapper.xml", 8));
 
     @Test
     void everyInventoriedDirectAuthorizationPredicateUsesPostgresTime() throws Exception {

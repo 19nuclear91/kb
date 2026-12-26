@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue';
-import { ElButton } from 'element-plus';
+import { ElButton, ElTag } from 'element-plus';
 import { ApiError, decodeJson, encodeJson } from '../api';
 import { useSession } from '../SessionProvider';
 import { useDocumentOperations } from '../documents/OperationContext';
@@ -18,6 +18,8 @@ import ResourceWriteDialog from './ResourceWriteDialog.vue';
 import DiagnosticHost from '../authorization/DiagnosticHost.vue';
 import type { User } from '../authorization/api';
 import { useAclFormRecovery } from './aclRecovery';
+import AuthorizationDeadlineFields from './AuthorizationDeadlineFields.vue';
+import { deadlineFromForm } from './authorizationDeadline';
 
 const props = withDefaults(defineProps<{ kind: ResourceKind; resourceId: string; spaceId?: string; archived?: boolean }>(), { archived: false });
 const emit = defineEmits<{ changed: []; recheck: []; data: [items: Acl[] | undefined] }>();
@@ -46,7 +48,7 @@ const revokeBatchWrite: typeof adminWrite = async (session, intent, requestId, s
 };
 const auth = useSession(), access = useAdminAccess(), documents = useDocumentOperations();
 const query = useAdminResource<Acl[]>(signal => auth.session.json(spacePaths.acl(props.kind, props.resourceId), { signal }), () => `${props.kind}:${props.resourceId}`);
-const dialog = shallowRef<'grant' | 'revoke-batch' | Acl | null>(null), principal = shallowRef<Principal | null>(null);
+const dialog = shallowRef<'grant' | 'revoke-batch' | Acl | null>(null), deadlineAcl = shallowRef<Acl | null>(null), principal = shallowRef<Principal | null>(null);
 const receipt = useResourceReceipt(() => `acl:${props.kind}:${props.resourceId}`), batchJson = useResourceReceipt(() => `acl-batch:${props.kind}:${props.resourceId}`), revokeJson = useResourceReceipt(() => `acl-revoke:${props.kind}:${props.resourceId}`);
 const batchReceipt = computed(() => batchJson.value ? decodeJson<BatchGrantResult>(batchJson.value) : null), revokeReceipt = computed(() => revokeJson.value ? decodeJson<BatchRevokeResult>(revokeJson.value) : null);
 const batchBindings = useResourceWriteBindings(), batchScope = computed(() => `spaces:${props.resourceId}:grant-batch`), revokeScope = computed(() => `spaces:${props.resourceId}:revoke-batch`);
@@ -124,6 +126,10 @@ function grant() {
     saveDraft({ ...draft.value, rejected: undefined });
   }
 }
+function editDeadline(acl: Acl) {
+  if (acl.revision === undefined) return;
+  deadlineAcl.value = acl;
+}
 function revoke() {
   dialog.value = 'revoke-batch'; saveRevokeDraft({ ...revokeDraft.value, rejected: undefined });
 }
@@ -155,11 +161,16 @@ function revokedOne() {
     </div>
     <KbAlert v-if="draft.rejected && dialog !== 'grant'" type="warning" :title="draft.rejected" /><KbAlert v-if="pendingBatch && dialog !== 'grant'" type="warning" title="有批量授权结果待核对，请打开授予面板继续核对。" />
     <KbAlert v-if="revokeDraft.rejected && dialog !== 'revoke-batch'" type="warning" :title="revokeDraft.rejected" /><KbAlert v-if="pendingRevoke && dialog !== 'revoke-batch'" type="warning" title="有批量撤销结果待核对，请打开批量撤销面板继续核对。" />
-    <template v-if="!query.loading && !query.error && query.data"><ElButton :disabled="documents.state.exclusive || draft.unsupported" @click="grant">授予授权</ElButton>
+     <template v-if="!query.loading && !query.error && query.data"><ElButton :disabled="documents.state.exclusive || draft.unsupported" @click="grant">授予授权</ElButton>
       <div v-if="kind === 'spaces'"><span aria-label="已选撤销条数">已选 {{ selected.length }} 条授权</span><ElButton type="danger" plain :disabled="documents.state.exclusive || revokeDraft.unsupported || (!selected.length && !pendingRevoke)" @click="revoke">批量撤销</ElButton></div>
       <ul class="admin-list" aria-label="授权列表"><li v-for="acl in query.data" :key="acl.id">
         <input v-if="kind === 'spaces' && (acl.permission !== 'manage' || manage)" type="checkbox" :aria-label="`选择撤销 ${acl.principalType} ${acl.principalName} ${acl.permission}`" :checked="revokeDraft.keys.includes(aclKey(acl))" :disabled="documents.state.exclusive" @change="toggleRevoke(acl, $event)" />
-        <span>{{ acl.principalType }} · {{ acl.principalName }} · {{ acl.permission }}</span><AclRevokeButton v-if="acl.permission !== 'manage' || manage" :acl="acl" :disabled="documents.state.exclusive" @revoke="dialog = $event" />
+         <span>{{ acl.principalType }} · {{ acl.principalName }} · {{ acl.permission }}</span>
+         <ElTag v-if="acl.active === false" type="info">已到期</ElTag><ElTag v-else type="success">授权有效</ElTag>
+         <ElTag v-if="acl.reviewStatus === 'REVIEW_DUE'" type="warning">复核逾期</ElTag><ElTag v-else-if="acl.reviewStatus === 'UPCOMING_REVIEW'" type="warning">即将复核</ElTag>
+         <span class="muted">到期：{{ acl.expiresAt ? new Date(acl.expiresAt).toLocaleString() : '永久' }}；复核：{{ acl.reviewDueAt ? new Date(acl.reviewDueAt).toLocaleString() : '未知' }}</span>
+         <ElButton v-if="acl.revision !== undefined && acl.active !== false" size="small" :disabled="documents.state.exclusive" @click="editDeadline(acl)">修改期限</ElButton>
+         <AclRevokeButton v-if="acl.permission !== 'manage' || manage" :acl="acl" :disabled="documents.state.exclusive" @revoke="dialog = $event" />
         <button v-if="acl.principalType === 'USER' && access.status === 'ready' && access.spaceStatus === 'ready' && !access.checking && access.has(perm.diagnose) && diagnosticManaged" type="button" :disabled="diagnosticBlocked" @click="diagnosticUser = { userId: acl.principalId, label: acl.principalName }">诊断此用户</button>
       </li></ul>
     </template>
@@ -171,19 +182,25 @@ function revokedOne() {
       <p>仅撤销所选条目；原本不存在的条目同样视为成功。提示仅依据直接授权，不推断角色或部门带来的资格。</p>
       <DiagnosticHost :kind="kind" :resource-id="resourceId" :space-id="diagnosticSpace" :managed="diagnosticManaged" :blocked="diagnosticBlocked" preview :write-intent="previewWrite" @recheck="recheckDiagnostic" />
     </ResourceWriteDialog>
-    <ResourceWriteDialog v-if="dialog === 'grant' && kind === 'spaces'" title="批量授予空间授权" :scope="batchScope" :bindings="batchBindings" :on-refresh="refresh" :execute="batchWrite" :disabled="total === 0 || draft.principals.length > 50 || query.loading || !!query.error || draft.unsupported" :retry-disabled="query.loading || !!query.error || draft.unsupported" :build="() => spaceWrites.grantBatch(resourceId, draft.principals, permissions)"
+     <ResourceWriteDialog v-if="dialog === 'grant' && kind === 'spaces'" title="批量授予空间授权" :scope="batchScope" :bindings="batchBindings" :on-refresh="refresh" :execute="batchWrite" :disabled="total === 0 || draft.principals.length > 50 || query.loading || !!query.error || draft.unsupported" :retry-disabled="query.loading || !!query.error || draft.unsupported" :build="data => spaceWrites.grantBatch(resourceId, draft.principals, permissions, deadlineFromForm(data))"
       :on-rejected="error => { saveDraft({ ...draft, rejected: error.message, unsupported: error.status === 404 || error.status === 405 }); if (error.status === 409) { refresh(); } }" :on-done="granted" @close="dialog = null">
-      <MultiPrincipalPicker :resource-id="resourceId" :selected="draft.principals" @change="setPrincipals" />
+       <MultiPrincipalPicker :resource-id="resourceId" :selected="draft.principals" @change="setPrincipals" />
+       <AuthorizationDeadlineFields />
       <fieldset aria-label="权限位"><legend>权限位（可多选）</legend><label v-for="permission in (['view', 'download', 'edit', 'review', 'comment', ...(manage ? ['manage'] : [])] as AclPermission[])" :key="permission" style="margin-right: 12px"><input type="checkbox" :checked="permissions.includes(permission)" @change="togglePermission(permission, $event)" />{{ permission }}</label></fieldset>
       <p aria-label="批量确认摘要">{{ draft.principals.length }} 个主体、{{ permissions.length }} 个权限位、共 {{ total }} 条授权。</p><p>已存在的授权将被跳过，不视为失败。</p><KbAlert v-if="draft.principals.length > 50" type="warning" title="主体上限为 50，请移除多余主体后提交。" />
       <p>review 仅加入空间审核人池，不自动授予 view、download、足够密级或自审资格。</p><p>comment 仅允许在可查看的已发布版本上发表评论与回复，不授予 view、足够密级或审核资格，也不会自动补授给已有授权。</p><p v-if="manage">选择 manage 将委派空间管理资格，请在提交前确认。</p>
       <DiagnosticHost :kind="kind" :resource-id="resourceId" :space-id="diagnosticSpace" :managed="diagnosticManaged" :blocked="diagnosticBlocked" preview :write-intent="previewWrite" @recheck="recheckDiagnostic" />
     </ResourceWriteDialog>
-    <ResourceWriteDialog v-if="dialog === 'grant' && kind === 'documents'" title="授予授权" :scope="`${kind}:${resourceId}:grant`" :bindings="batchBindings" :on-refresh="refresh" :disabled="!principal || query.loading || !!query.error" :build="data => spaceWrites.grant(kind, resourceId, principal!, fieldValue(data, 'permission') as AclPermission)" :on-done="grantedOne" @close="dialog = null">
-      <PrincipalPicker :kind="kind" :resource-id="resourceId" :initial="initialPrincipal" @change="principal = $event" /><label>权限位<select v-model="documentPermission" name="permission" aria-label="权限位"><option value="view">view</option><option value="download">download</option><option value="edit">edit</option><option value="comment">comment</option></select></label>
+     <ResourceWriteDialog v-if="dialog === 'grant' && kind === 'documents'" title="授予授权" :scope="`${kind}:${resourceId}:grant`" :bindings="batchBindings" :on-refresh="refresh" :disabled="!principal || query.loading || !!query.error" :build="data => spaceWrites.grant(kind, resourceId, principal!, fieldValue(data, 'permission') as AclPermission, deadlineFromForm(data))" :on-done="grantedOne" @close="dialog = null">
+       <PrincipalPicker :kind="kind" :resource-id="resourceId" :initial="initialPrincipal" @change="principal = $event" /><label>权限位<select v-model="documentPermission" name="permission" aria-label="权限位"><option value="view">view</option><option value="download">download</option><option value="edit">edit</option><option value="comment">comment</option></select></label>
+       <AuthorizationDeadlineFields />
       <p>comment 仅允许在可查看的已发布版本上发表评论与回复，不授予 view、足够密级或审核资格，也不会自动补授给已有授权。</p>
       <DiagnosticHost :kind="kind" :resource-id="resourceId" :space-id="diagnosticSpace" :managed="diagnosticManaged" :blocked="diagnosticBlocked" preview :write-intent="previewWrite" @recheck="recheckDiagnostic" />
-    </ResourceWriteDialog>
+     </ResourceWriteDialog>
+     <ResourceWriteDialog v-if="deadlineAcl" title="修改授权期限" :scope="`${kind}:${resourceId}:deadline:${deadlineAcl.id}`" :on-refresh="refresh" :disabled="query.loading || !!query.error || deadlineAcl.revision === undefined" :build="data => spaceWrites.deadline(kind, resourceId, { principalType: deadlineAcl!.principalType, principalId: deadlineAcl!.principalId, label: deadlineAcl!.principalName }, deadlineAcl!.permission, deadlineAcl!.revision!, deadlineFromForm(data))" :on-done="() => { deadlineAcl = null; refresh(); emit('changed'); }" @close="deadlineAcl = null">
+       <p>当前授权：{{ deadlineAcl.principalType }} · {{ deadlineAcl.principalName }} · {{ deadlineAcl.permission }}；原到期时间：{{ deadlineAcl.expiresAt ? new Date(deadlineAcl.expiresAt).toLocaleString() : '永久' }}。</p>
+       <AuthorizationDeadlineFields :expires-at="deadlineAcl.expiresAt" />
+     </ResourceWriteDialog>
     <ResourceWriteDialog v-if="dialog && typeof dialog !== 'string' && (dialog.permission !== 'manage' || manage)" title="撤销授权" :scope="`${kind}:${resourceId}:revoke:${dialog.id}`" :bindings="batchBindings" :on-refresh="refresh" :build="() => { const item = dialog as Acl; return spaceWrites.revoke(kind, resourceId, { principalType: item.principalType, principalId: item.principalId, label: item.principalName }, item.permission); }" :on-done="revokedOne" @close="dialog = null">
       <p>确认撤销 {{ dialog.principalName }} 的 {{ dialog.permission }}？{{ dialog.permission === 'manage' ? '撤销后相关主体可能失去空间管理资格。' : '' }}</p>
       <DiagnosticHost :kind="kind" :resource-id="resourceId" :space-id="diagnosticSpace" :managed="diagnosticManaged" :blocked="diagnosticBlocked" preview :write-intent="previewWrite" @recheck="recheckDiagnostic" />
